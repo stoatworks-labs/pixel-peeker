@@ -41,6 +41,8 @@ src/
                    sanity-checks every record (pitch vs pixels, W/m2 vs W/panel, card ids)
     processors.ts  Controllers and receiving cards, with the per-vendor calibrations
   export/       PDF, Resolume XML, NovaStar/interchange
+  import/       Read-only NovaStar VMP .nprj importer (+ a minimal zip reader). The port
+                comes from cabinetID byte 5 and is UNCONFIRMED; see docs/novastar-vmp-format.md
   state/        One zustand store: project document + selection + undo. lineCalc.ts is
                 the Line calc view's inputs, deliberately outside the project document
   ui/           React components. Presentation only — no maths in here.

@@ -8,7 +8,11 @@ one is a realistic goal — unlike LCT's `.scr`, which remains proprietary and i
 not something to fabricate.
 
 One thing blocks a writer today, and it is a gap in the *sample*, not in the format.
-See §5.
+See §5. A newer reading of the cabinetID (§3) probably settles it, but until a project
+with more than one port in use has been checked it stays a hypothesis.
+
+**Reading** a `.nprj` does not need that settled to be useful, and Pixel Peeker now does
+it, read-only (§7).
 
 ---
 
@@ -113,11 +117,31 @@ typo. Also note `DeviceKey` uses `@` here but `:` in `projectDocData.json`
 |-------|--------------|-----------------------------------------------------|
 | 0     | `00`         | pad                                                 |
 | 1–3   | `33 38 11`   | **low three octets of the device MAC** (`00:11:22:33:38:11`) |
-| 4     | `08`         | matches `outputCardId` (8)                          |
-| 5–7   | `00 00 00`   | sequential cabinet index, 0-based                   |
+| 4     | `08`         | slot — matches `outputCardId` (8)                   |
+| 5     | `00`         | **Ethernet port, 0-based — hypothesis, see below**  |
+| 6–7   | `00 00`      | receiving-card index on the port, 0-based           |
 
-So cabinet IDs are derivable, not opaque: `(macTail << 32) | (outputCard << 24) | index`.
-Confirmed across all 18 cabinets — indices ran `0x000000`–`0x000011`.
+So cabinet IDs are derivable, not opaque. Across all 18 cabinets bytes 5–7 ran
+`0x000000`–`0x000011`, and bytes 6–7 equalled `connectID` on every one.
+
+**The port byte (added 2026-12-03).** NovaStar's Unico REST stack (VX Pro series, TCP
+19999; see the NovaMac project) packs cabinet IDs as
+
+```
+cabinetID = MAC[3..5] << 32 | slot << 24 | port << 16 | card
+```
+
+The sample fits that layout exactly: byte 5 is `00` on every cabinet, and the card number
+runs 0–17. Read that way, all 18 cabinets sit on port 0 and `connectID` is the sending
+order — reading **(a)** in §5. It is still **unconfirmed** on two counts: nobody has shown
+that VMP uses Unico's layout, and the sample cannot show byte 5 changing because it used
+only one port. The 40-cabinet experiment in §5 settles it: expect byte 5 = 1, 2, … on the
+later ports.
+
+**Precision trap.** These IDs are above 2^53 (`14416869612060672` ≈ 1.4 × 10^16), where a
+double can only hold even numbers. `JSON.parse` silently rounds them, so neighbouring
+cabinets collapse onto the same ID. Read them as text: the importer quotes any integer
+beyond `Number.MAX_SAFE_INTEGER` before parsing and decodes it with `BigInt`.
 
 ### Geometry
 
@@ -164,6 +188,12 @@ any size on one MX40 Pro, auto-configured across several ports.
 A sample spanning **two devices** with cabinets would also confirm that the MAC tail in
 `cabinetID` tracks the owning device, which is currently inferred from one device only.
 
+**Update, 2026-12-03.** The cabinetID layout in §3 points to reading **(a)**: port in
+byte 5, `connectID` the sending order. That leaves the overload above unexplained. VMP may
+allow it in an offline project, or it may budget a port differently. The importer (§7)
+takes the port from byte 5 and flags it as unconfirmed. A writer still waits for the
+experiment.
+
 ## 6. Feasibility assessment
 
 | Piece | Status |
@@ -173,7 +203,8 @@ A sample spanning **two devices** with cabinets would also confirm that the MAC 
 | `projectDocData.json` | ✅ small, screen↔device mapping |
 | `screenConfig.json` geometry | ✅ understood |
 | `cabinetID` construction | ✅ derived and confirmed |
-| **Port assignment** | ❌ **blocked — see §5** |
+| **Port assignment** | ⚠️ **probably byte 5 of cabinetID (§3), unconfirmed — a writer stays blocked on §5** |
+| Reading a `.nprj` | ✅ done, read-only (§7) |
 | `rvCardData/cards/*.bin` | ⚠️ opaque ("RCCB" magic). Probably copyable as a template rather than synthesised; unverified whether they must match the cabinet type. |
 | The other ~30 config files | ⚠️ mostly defaults; a writer would clone them from a template project and patch only what changes. |
 
@@ -185,6 +216,42 @@ the parts that are still opaque.
 **Not attempted until §5 is resolved.** Emitting a project with the port mapping guessed
 would produce exactly the failure mode this project refuses to ship: a file that loads
 and looks right but drives the wrong cabinets.
+
+## 7. The importer (`src/import/vmp.ts`)
+
+*Import VMP project…* in the Export section (full build only) reads a `.nprj` into a new
+Pixel Peeker project. It never writes one.
+
+- **Container.** `src/import/zip.ts` is a minimal zip reader (stored and deflated entries,
+  data descriptors; no ZIP64 or encryption) using the platform's `DecompressionStream`, so
+  there is no new dependency. The outer zip's `check.xml` gives the project name, VMP
+  version and each device's name, type, IP, MAC and data file. Any `<ip>_project_` entry
+  that the manifest leaves out is still read.
+- **Geometry.** From each device's `controller3.1/usrconfig/screenConfig.json`: screen
+  position + canvas position + cabinet position, in pixels, shifted so the wall starts at
+  the origin. VMP stores pixels only, so the importer asks for a pixel pitch and makes one
+  custom cabinet spec per pixel size, `verified: false`, with weight, depth and power
+  unknown (0). The power section lists those cabinets as "no power figure" and leaves
+  them out of the count rather than inventing a figure.
+- **Processor.** Matched to the library by `DeviceTypeName` (e.g. `MX40 Pro` →
+  `novastar-mx40-pro`). Devices with no cabinets are skipped and listed. Cabinets on an
+  unknown model come in unpatched, with a warning.
+- **Port and order.** Port = byte 5 of the cabinetID, 0-based, so byte 0 → ETH 1. Chains
+  are ordered by `connectID`, then card. A port byte beyond the processor's port count
+  leaves those cabinets unpatched, with a warning.
+- **Cross-checks, reported as warnings:** the cabinetID's MAC tail against the device
+  MAC, its slot byte against the canvas's `outputCardId`, any `outputID` that differs
+  from `canvasID` (the other place a port might hide, §5), and rotations other than 0°
+  or 180°.
+- **Honesty.** The project notes, the import report and the UI note all say that the port
+  mapping is unconfirmed until it has been checked against a project with more than one
+  port in use.
+
+Tests (`src/import/vmp.test.ts`) build a synthetic `.nprj` in the documented shape, with
+two ports, a shuffled listing and an empty second device, and check positions, sizes,
+processor matching, port assignment and sending order. They don't use the sample. Run
+by hand against the sample on 2026-12-03, the importer gave 18 cabinets on MX40 Pro_1,
+ETH 1, in `connectID` order, with seven empty devices skipped and no warnings.
 
 ---
 

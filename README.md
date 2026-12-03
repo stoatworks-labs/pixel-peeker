@@ -47,6 +47,9 @@ load. Each colour on the canvas is one port.*
   model, on peak power, with or without the 80% continuous-load derate.
 - **Export.** PDF report, Resolume Advanced Output XML, cabinet schedule CSV, a
   screen-configuration brief for LCT/VMP, and a versioned JSON interchange file.
+- **Import a VMP project.** Read an existing NovaStar VMP `.nprj` as a new layout: cabinets,
+  positions, sizes, the processor and the Ethernet port each cabinet is on. Read-only, and the
+  port reading is unconfirmed (see [Export honesty](#export-honesty)).
 - **Line calc.** A second view for the rental-desk question (how many of *this* panel fit on one
   processor port, how many on one power circuit, and which of the two stops you) without laying
   out a wall. Open it from the top bar, or go straight to
@@ -182,7 +185,17 @@ work in its own right under UK/EU database right.
   Arena, and Resolume change the format between releases. A slice CSV with identical geometry
   ships alongside as a no-risk fallback.
 - **NovaStar LCT `.scr`:** properly proprietary and partly binary. Not generated.
-- **NovaStar VMP `.nprj`:** **not generated yet, but no longer a dead end.** A `.nprj` turns out
+- **NovaStar VMP `.nprj` import:** ⚠️ **works, port unconfirmed.** *Import VMP project…*
+  under Export reads a `.nprj` into a new layout: every cabinet with its position and pixel
+  size, each device matched to the processor library by model, and the cabinets patched to
+  ports in `connectID` order. VMP records cabinets in pixels only, so it asks for the pixel
+  pitch and makes unverified custom cabinet specs (no weight or power). The **port** is read
+  from byte 5 of each `cabinetID`, the layout NovaStar's Unico REST uses. The one real sample
+  fits that layout but used a single port, so the reading stays a hypothesis until a project
+  with more than one port in use has been checked. The importer says so in the project notes
+  and its report. It has been tested on a synthetic fixture and run against that one sample,
+  and never against hardware. Compare the patch with VMP before relying on it.
+- **NovaStar VMP `.nprj` export:** **not generated yet, but no longer a dead end.** A `.nprj` turns out
   to be a zip of per-device zips of plain JSON (zips all the way down), and `cabinetID` is a
   derivable packed field rather than an opaque handle. The container, manifest and geometry are
   all mapped in [`docs/novastar-vmp-format.md`](docs/novastar-vmp-format.md), written from a real
@@ -190,7 +203,8 @@ work in its own right under UK/EU database right.
   format: every cabinet sat on a single Ethernet port, so `connectID` can't be told apart from a
   port index, and nothing else in the tree names a port. That doc describes the experiment that
   settles it. Guessing would produce a file that loads and looks right but drives the wrong
-  cabinets, which is far worse on site than no file at all.
+  cabinets, which is far worse on site than no file at all. The cabinet-ID layout suggests the port is
+  byte 5 (the importer above relies on that), but a writer waits until it's confirmed.
 
   In the meantime the cabinet schedule and config brief carry the same information in a
   form you can type in or script against.
@@ -213,7 +227,7 @@ npm test
 ## Two builds
 
 The **full** build has everything described above. The **lite** build drops the NovaStar exports
-(cabinet schedule, LCT/VMP brief, JSON interchange) and ships just the design tool, the PDF report
+(cabinet schedule, LCT/VMP brief, JSON interchange) and the VMP project importer, and ships just the design tool, the PDF report
 and the Resolume export. That export keeps its caveat from [Export honesty](#export-honesty): the
 schema is verified, but the file hasn't been opened in a running Arena.
 

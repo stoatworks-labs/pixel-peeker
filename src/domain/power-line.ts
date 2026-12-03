@@ -228,6 +228,12 @@ export interface WallCircuits<S extends PowerFigures> {
   peakKw: number;
   /** Models a single cabinet of which already exceeds the circuit — nothing fits. */
   unpowerable: CircuitRow<S>[];
+  /**
+   * Models with no peak power figure (zero), left out of every count above — an
+   * imported VMP wall, say, where only the pixel size is known. Not "draws nothing":
+   * unknown, and the circuit count is short by however many these need.
+   */
+  unknownPower: { spec: S; count: number }[];
 }
 
 /** Per-circuit counts for every model on a designed wall (`WallStats.byModel`). */
@@ -235,12 +241,13 @@ export function wallCircuits<S extends PowerFigures>(
   byModel: { spec: S; count: number }[],
   input: PowerLineInput,
 ): WallCircuits<S> {
-  const rows = byModel.map(({ spec, count }) => {
+  const known = byModel.filter((r) => r.spec.powerMaxW > 0);
+  const rows = known.map(({ spec, count }) => {
     const per = powerLine(spec, input).panelsPerCircuit;
     return { spec, count, panelsPerCircuit: per, circuits: per > 0 ? Math.ceil(count / per) : 0 };
   });
   const circuits = rows.reduce((n, r) => n + r.circuits, 0);
-  const peakW = byModel.reduce((n, r) => n + r.spec.powerMaxW * r.count, 0);
+  const peakW = known.reduce((n, r) => n + r.spec.powerMaxW * r.count, 0);
   return {
     input,
     rows,
@@ -249,5 +256,6 @@ export function wallCircuits<S extends PowerFigures>(
     peakAmpsPerLeg: peakW / input.supply.volts / input.supply.phases,
     peakKw: peakW / 1000,
     unpowerable: rows.filter((r) => r.panelsPerCircuit === 0),
+    unknownPower: byModel.filter((r) => !(r.spec.powerMaxW > 0)),
   };
 }

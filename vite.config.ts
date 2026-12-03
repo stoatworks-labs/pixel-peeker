@@ -17,17 +17,23 @@ import react from '@vitejs/plugin-react';
  */
 function stripNovaStarExports(): Plugin {
   const STUB = '\0pixel-peeker:absent-export';
+  const VMP_STUB = '\0pixel-peeker:absent-vmp-import';
   return {
     name: 'pixel-peeker:strip-novastar-exports',
     enforce: 'pre',
     resolveId(source) {
-      return /(^|\/)export\/novastar(\.ts)?$/.test(source) ? STUB : null;
+      if (/(^|\/)export\/novastar(\.ts)?$/.test(source)) return STUB;
+      if (/(^|\/)import\/vmp(\.ts)?$/.test(source)) return VMP_STUB;
+      return null;
     },
     load(id) {
-      if (id !== STUB) return null;
       // Never reached at runtime: every call site sits behind a false constant and is
       // eliminated. These exist only so the import still resolves.
       const dead = '() => { throw new Error("NovaStar exports are not in this build"); }';
+      if (id === VMP_STUB) {
+        return [`export const importNprj = ${dead};`, `export const describeImport = ${dead};`].join('\n');
+      }
+      if (id !== STUB) return null;
       return [
         `export const buildCabinetScheduleCsv = ${dead};`,
         `export const buildLctBrief = ${dead};`,

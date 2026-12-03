@@ -130,6 +130,15 @@ describe('a designed wall, circuit by circuit', () => {
     expect(c.circuits).toBe(0);
   });
 
+  it('leaves a model with no power figure out of the count, and lists it, instead of throwing', () => {
+    const input = resolvePowerPlan(DEFAULT_POWER_PLAN);
+    const unknown = { id: 'vmp', powerMaxW: 0, powerAvgW: 0 };
+    const c = wallCircuits([{ spec: a, count: 10 }, { spec: unknown, count: 32 }], input);
+    expect(c.rows.map((r) => r.spec.id)).toEqual(['a']);
+    expect(c.unknownPower).toEqual([{ spec: unknown, count: 32 }]);
+    expect(c.peakKw).toBeCloseTo(2, 6);
+  });
+
   it('reads an old project with no plan as 16 A at 230 V, derated, on peak', () => {
     const input = resolvePowerPlan(undefined);
     expect(input.supply.id).toBe('uk-230-1p');

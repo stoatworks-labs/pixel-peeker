@@ -201,15 +201,13 @@ export const useStore = create<State>((set, get) => {
       });
     },
 
-    loadProject: (p) =>
-      set({
-        project: p,
-        past: [],
-        future: [],
-        selectedCabinets: [],
-        selectedChain: null,
-        derived: derive(p, cabinetSpec, processorSpec),
-      }),
+    loadProject: (p) => {
+      // Install the project before deriving: the spec lookups read the project's own
+      // custom specs from the store, so deriving first would resolve them against the
+      // document being replaced (an imported VMP wall is all custom specs).
+      set({ project: p, past: [], future: [], selectedCabinets: [], selectedChain: null });
+      set({ derived: derive(p, cabinetSpec, processorSpec) });
+    },
 
     setSignal: (s) => commit((d) => Object.assign(d.signal, s)),
     setCanvas: (c) => commit((d) => Object.assign(d.canvas, c)),

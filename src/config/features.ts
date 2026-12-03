@@ -24,7 +24,8 @@
 
 /**
  * NovaStar-oriented exports: cabinet schedule CSV, LCT/VMP config brief, and the JSON
- * interchange document.
+ * interchange document — plus the read-only VMP `.nprj` importer (src/import/vmp.ts),
+ * which carries the same unconfirmed-port caveat.
  *
  * MUST be a bare top-level `const` boolean, not a property on a `FEATURES` object.
  * Rollup folds `const X = <literal expression>` and then eliminates `X && …`, but it

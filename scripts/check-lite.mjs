@@ -26,6 +26,8 @@ const FORBIDDEN = [
   'pixel-peeker.interchange/1',
   'order_in_chain',
   'SCREEN CONFIGURATION',
+  'Import VMP project',
+  'controller3.1/usrconfig/screenConfig.json',
 ];
 
 /** Strings that must still be there — proof we did not strip too much. */
@@ -45,6 +47,9 @@ const missing = REQUIRED.filter((s) => !bundle.includes(s));
 
 if (files.some((f) => f.includes('novastar'))) {
   leaked.push('a novastar-*.js chunk was emitted');
+}
+if (files.some((f) => /^vmp[-.]/.test(f))) {
+  leaked.push('a vmp-*.js chunk was emitted');
 }
 
 if (leaked.length || missing.length) {

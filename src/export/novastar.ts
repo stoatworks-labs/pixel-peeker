@@ -32,6 +32,10 @@
  * #      capacity workings, versioned so a future .scr/.vmp writer has a     #
  * #      stable input.                                                       #
  * #                                                                          #
+ * # READING a .nprj is a different matter and is done, read-only, in        #
+ * # src/import/vmp.ts. It takes the port from byte 5 of the cabinetID (the   #
+ * # NovaStar Unico layout), which fits the sample but is unconfirmed.        #
+ * #                                                                          #
  * # TO GO FURTHER: hand this module a real .scr and a real VMP project       #
  * # exported from a known-good configuration and the container can be        #
  * # worked out. That is a genuine reverse-engineering task, not a            #

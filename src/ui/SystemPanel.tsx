@@ -11,6 +11,7 @@ import { buildResolumeXml, buildSliceCsv } from '../export/resolume';
 import { driveCheck } from '../domain/capacity';
 import { breakerFor, resolvePowerPlan, SUPPLIES, wallCircuits } from '../domain/power-line';
 import { NOVASTAR_EXPORTS } from '../config/features';
+import { PROCESSOR_LIBRARY } from '../data/processors';
 
 export function SystemPanel() {
   return (
@@ -315,9 +316,15 @@ function PowerSection() {
             </div>
           ))}
         </>
-      ) : (
+      ) : c.unknownPower.length ? null : (
         <div className="empty">No cabinets yet.</div>
       )}
+      {c.unknownPower.map((r) => (
+        <div key={r.spec.id} className="note warn">
+          {r.count} × {r.spec.model} have no power figure (imported from VMP, which
+          records pixels only), so their circuits are not counted.
+        </div>
+      ))}
       <div className="note">
         Peak power, steady state. Inrush at switch-on is not modelled, and sizing a circuit is a
         job for whoever signs off the distro.
@@ -556,6 +563,66 @@ function ExportSection() {
           }}
         />
       </div>
+
+      {NOVASTAR_EXPORTS && (
+        <>
+          <div className="row" style={{ marginTop: 6 }}>
+            <button
+              style={{ flex: 1 }}
+              onClick={() => document.getElementById('open-vmp')?.click()}
+              title="Read an existing NovaStar VMP project (.nprj) as a new Pixel Peeker layout"
+            >
+              Import VMP project…
+            </button>
+          </div>
+          <input
+            id="open-vmp"
+            type="file"
+            accept=".nprj"
+            style={{ display: 'none' }}
+            onChange={async (e) => {
+              const input = e.target;
+              const file = input.files?.[0];
+              input.value = '';
+              if (!file) return;
+              const answer = prompt(
+                'VMP stores cabinet sizes in pixels only. Pixel pitch of these cabinets, in mm:',
+                '2.6',
+              );
+              if (answer === null) return;
+              const pitchMm = Number(answer.replace(',', '.'));
+              if (!(pitchMm > 0)) {
+                alert('Pixel pitch must be a positive number of millimetres.');
+                return;
+              }
+              try {
+                const { importNprj, describeImport } = await import('../import/vmp');
+                const { project: imported, report } = await importNprj(await file.arrayBuffer(), {
+                  pitchMm,
+                  processorSpecs: PROCESSOR_LIBRARY,
+                });
+                if (!report.cabinetCount) {
+                  alert(`"${report.projectName}" has no cabinets placed. Nothing to import.`);
+                  return;
+                }
+                if (project.cabinets.length && !confirm('Replace the current wall with the VMP project?')) {
+                  return;
+                }
+                loadProject(imported);
+                alert(describeImport(report));
+              } catch (err) {
+                alert(`Could not read that VMP project.\n\n${(err as Error).message}`);
+              }
+            }}
+          />
+          <div className="note">
+            Reads a VMP <code>.nprj</code>: cabinets, positions, processors and ports.
+            The port comes from the cabinet ID and is <strong>unconfirmed</strong> until
+            checked against a project using more than one port — compare the patch with
+            VMP. Read-only: Pixel Peeker does not write <code>.nprj</code> files.
+          </div>
+        </>
+      )}
     </div>
   );
 }

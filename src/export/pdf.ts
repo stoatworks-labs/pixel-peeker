@@ -120,6 +120,10 @@ export function buildReport(input: ReportInput): jsPDF {
   const pageW = doc.internal.pageSize.getWidth();
   let page = 1;
   const power = wallCircuits(stats.byModel, resolvePowerPlan(project.power));
+  const unknownPowerCount = power.unknownPower.reduce((n, r) => n + r.count, 0);
+  const unknownPowerNote = unknownPowerCount
+    ? `  (${unknownPowerCount} cabinet(s) with no power figure not counted)`
+    : '';
   const circuitBasis =
     `${power.input.breakerAmps} A on ${power.input.supply.label}` +
     (power.input.derate < 1 ? ', derated to 80%' : ', full breaker rating');
@@ -192,8 +196,9 @@ export function buildReport(input: ReportInput): jsPDF {
       'Power circuits',
       power.circuits
         ? `${power.circuits} × ${circuitBasis}` +
-          (power.input.supply.phases === 3 ? ` (${power.supplies} three-phase supplies)` : '')
-        : '—',
+          (power.input.supply.phases === 3 ? ` (${power.supplies} three-phase supplies)` : '') +
+          unknownPowerNote
+        : '—' + unknownPowerNote,
     ],
     ['Reference pitch', `${Number(stats.referencePitchMm.toFixed(4))} mm`],
   ];
