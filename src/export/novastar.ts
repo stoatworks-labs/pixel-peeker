@@ -46,7 +46,7 @@
 import { portCapacity, wireBitsPerPixel } from '../domain/capacity';
 import type { PixelMap } from '../domain/pixelmap';
 import type { Project } from '../domain/types';
-import type { ProcessorLoad } from '../domain/wiring';
+import { outputName, type ProcessorLoad } from '../domain/wiring';
 
 /**
  * Cabinet schedule — one row per cabinet, in sending order within each port.
@@ -54,7 +54,11 @@ import type { ProcessorLoad } from '../domain/wiring';
  * Column order follows the way LCT's screen configuration is filled in: pick the
  * port, then walk the cabinets in order, entering each one's position.
  */
-export function buildCabinetScheduleCsv(map: PixelMap): string {
+export function buildCabinetScheduleCsv(
+  map: PixelMap,
+  project?: Project,
+  loads?: ProcessorLoad[],
+): string {
   const header = [
     'processor',
     'port',
@@ -71,7 +75,22 @@ export function buildCabinetScheduleCsv(map: PixelMap): string {
     'x_mm',
     'y_mm',
     'receiving_card',
+    'backup_port',
+    'power_circuit',
+    'order_on_circuit',
   ];
+
+  // New columns go on the end, so a spreadsheet built on the old ones still lines up.
+  const backupOf = new Map<string, string>();
+  for (const chain of project?.chains ?? []) {
+    if (chain.backup && loads) {
+      backupOf.set(chain.id, outputName(loads, chain.backup.processorId, chain.backup.portId));
+    }
+  }
+  const circuitOf = new Map<string, { name: string; position: number }>();
+  for (const circuit of project?.circuits ?? []) {
+    circuit.cabinetIds.forEach((id, i) => circuitOf.set(id, { name: circuit.name, position: i + 1 }));
+  }
 
   const sorted = [...map.cabinets].sort((a, b) => {
     const p = (a.processorName ?? '~').localeCompare(b.processorName ?? '~');
@@ -99,6 +118,9 @@ export function buildCabinetScheduleCsv(map: PixelMap): string {
     Math.round(c.inst.xMm),
     Math.round(c.inst.yMm),
     c.spec.receivingCardId ?? '',
+    (c.chainId && backupOf.get(c.chainId)) || '',
+    circuitOf.get(c.inst.id)?.name ?? '',
+    circuitOf.get(c.inst.id)?.position ?? '',
   ]);
 
   return [header, ...rows]
@@ -141,6 +163,10 @@ export interface InterchangeDoc {
       capacityPx: number;
       usedPx: number;
       utilisationPct: number;
+      /** The output this run's last cabinet goes back to, if one is set. */
+      backup?: string;
+      /** Set on a port held as a backup: the output it would take over from. */
+      backupFor?: string;
       cabinets: {
         order: number;
         id: string;
@@ -153,6 +179,8 @@ export interface InterchangeDoc {
     }[];
   }[];
   unpatchedCabinets: string[];
+  /** Circuits drawn by hand, cabinets in link order. Absent when none are drawn. */
+  powerCircuits?: { name: string; cabinets: string[] }[];
 }
 
 export function buildInterchange(
@@ -199,6 +227,12 @@ export function buildInterchange(
           capacityPx: portCapacity(port.port, project.signal).capacityPx,
           usedPx: port.usedPx,
           utilisationPct: Math.round(port.utilisation * 100),
+          ...(port.chain?.backup
+            ? { backup: outputName(loads, port.chain.backup.processorId, port.chain.backup.portId) }
+            : {}),
+          ...(port.backupFor
+            ? { backupFor: outputName(loads, port.backupFor.processorId, port.backupFor.portId) }
+            : {}),
           cabinets: (mapped?.cabinets ?? []).map((c) => ({
             order: c.chainPosition,
             id: c.inst.id,
@@ -214,6 +248,14 @@ export function buildInterchange(
     unpatchedCabinets: map.cabinets
       .filter((c) => !c.chainId)
       .map((c) => c.inst.id),
+    ...(project.circuits?.length
+      ? {
+          powerCircuits: project.circuits.map((c) => ({
+            name: c.name,
+            cabinets: c.cabinetIds.filter((id) => map.cabinets.some((m) => m.inst.id === id)),
+          })),
+        }
+      : {}),
   };
 }
 
@@ -243,13 +285,27 @@ export function buildLctBrief(project: Project, map: PixelMap, loads: ProcessorL
     );
     lines.push('');
     for (const port of load.ports) {
-      if (!port.usedPx) continue;
+      if (!port.usedPx) {
+        if (port.backupFor) {
+          lines.push(
+            `  ${port.port.label.padEnd(8)} BACKUP for ${outputName(loads, port.backupFor.processorId, port.backupFor.portId)}: ` +
+              'takes the far end of that run.',
+          );
+          lines.push('');
+        }
+        continue;
+      }
       const chain = map.chains.find((c) => c.chainId === port.chain?.id);
       lines.push(
         `  ${port.port.label.padEnd(8)} ${String(port.cabinets.length).padStart(3)} cabinets  ` +
           `${port.usedPx.toLocaleString().padStart(9)} / ${port.capacityPx.toLocaleString()} px  ` +
           `(${String(Math.round(port.utilisation * 100)).padStart(3)}%)`,
       );
+      if (port.chain?.backup) {
+        lines.push(
+          `           backup: ${outputName(loads, port.chain.backup.processorId, port.chain.backup.portId)}, from the last cabinet`,
+        );
+      }
       if (chain) {
         lines.push(
           `           region ${chain.bounds.width} x ${chain.bounds.height} px at (${chain.bounds.x}, ${chain.bounds.y})`,
@@ -269,6 +325,20 @@ export function buildLctBrief(project: Project, map: PixelMap, loads: ProcessorL
   if (unpatched.length) {
     lines.push('-'.repeat(60));
     lines.push(`UNPATCHED: ${unpatched.length} cabinet(s) are not on any port and will be dark.`);
+  }
+
+  if (project.circuits?.length) {
+    lines.push('-'.repeat(60));
+    lines.push('POWER CIRCUITS (drawn, cabinets in link order)');
+    for (const circuit of project.circuits) {
+      const cabs = circuit.cabinetIds
+        .map((id) => map.cabinets.find((m) => m.inst.id === id))
+        .filter((m) => m !== undefined);
+      lines.push(`  ${circuit.name}: ${cabs.length} cabinets`);
+      if (cabs.length) {
+        lines.push('           ' + cabs.map((c, i) => `${i + 1}:(${c.rect.x},${c.rect.y})`).join(' -> '));
+      }
+    }
   }
 
   lines.push('');

@@ -316,6 +316,30 @@ export interface Chain {
   cabinetIds: string[];
   /** Optional colour override for the wiring view. */
   colour?: string;
+  /**
+   * The output the far end of the run returns to, closing the loop: a second port on
+   * the same processor, or a port on a second one. It carries the same pixels as the
+   * chain, in the other direction, when the primary or a cable fails, so it can carry
+   * no chain of its own. See "Backup ports" in `domain/wiring.ts`.
+   */
+  backup?: ChainBackup;
+}
+
+/** An output link named by processor and port, the way `Chain` names its own. */
+export interface ChainBackup {
+  processorId: string;
+  portId: string;
+}
+
+/**
+ * One drawn power circuit: an outlet on the distro and the cabinets linked off it, in
+ * cable order. Every circuit is costed on the project's one `PowerPlan` (supply,
+ * breaker, derating). See `domain/power-circuits.ts`.
+ */
+export interface PowerCircuit {
+  id: string;
+  name: string;
+  cabinetIds: string[];
 }
 
 export interface Project {
@@ -336,4 +360,9 @@ export interface Project {
   customReceivers: ReceivingCardSpec[];
   /** Absent in files saved before the power model existed; read it through `resolvePowerPlan`. */
   power?: PowerPlan;
+  /**
+   * Power circuits drawn by hand. Absent or empty: nobody has drawn any, and the Power
+   * section's per-model count is all there is.
+   */
+  circuits?: PowerCircuit[];
 }

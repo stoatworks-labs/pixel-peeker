@@ -10,10 +10,11 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import type { PixelMap } from '../domain/pixelmap';
+import { circuitLoads } from '../domain/power-circuits';
 import { resolvePowerPlan, wallCircuits } from '../domain/power-line';
 import type { CabinetSpec, Project } from '../domain/types';
 import type { Issue, WallStats } from '../domain/wall';
-import { chainColour } from '../domain/wiring';
+import { chainColour, outputName } from '../domain/wiring';
 import type { ProcessorLoad } from '../domain/wiring';
 
 const INK = '#111827';
@@ -64,7 +65,16 @@ function sectionTitle(doc: jsPDF, text: string, y: number): number {
   return y + 8;
 }
 
-/** Draw the wall to scale, coloured by port, with chain order numbers. */
+/** Which run a cabinet is on, for the power drawing: circuit index and link order. */
+interface RunOverlay {
+  runOf: Map<string, { index: number; position: number }>;
+  caption: string;
+}
+
+/**
+ * Draw the wall to scale, coloured by port, with chain order numbers. Given an
+ * overlay it colours and numbers by that instead, which is the power drawing.
+ */
 function drawWall(
   doc: jsPDF,
   map: PixelMap,
@@ -72,6 +82,7 @@ function drawWall(
   y: number,
   maxW: number,
   maxH: number,
+  overlay?: RunOverlay,
 ) {
   if (!map.cabinets.length) return y;
 
@@ -89,15 +100,23 @@ function drawWall(
     const cw = cab.rect.width * scale;
     const ch = cab.rect.height * scale;
 
-    const fill = cab.chainId ? colourOf.get(cab.chainId)! : '#d1d5db';
+    const run = overlay?.runOf.get(cab.inst.id);
+    const fill = overlay
+      ? run
+        ? chainColour(run.index)
+        : '#d1d5db'
+      : cab.chainId
+        ? colourOf.get(cab.chainId)!
+        : '#d1d5db';
+    const position = overlay ? (run?.position ?? 0) : cab.chainPosition;
     doc.setFillColor(fill);
     doc.setDrawColor('#ffffff');
     doc.rect(cx, cy, cw, ch, 'FD');
 
-    if (cab.chainPosition && cw > 5) {
+    if (position && cw > 5) {
       doc.setTextColor('#1f2937');
       doc.setFontSize(Math.min(7, cw * 0.35));
-      doc.text(String(cab.chainPosition), cx + cw / 2, cy + ch / 2 + 1, {
+      doc.text(String(position), cx + cw / 2, cy + ch / 2 + 1, {
         align: 'center',
       });
     }
@@ -106,7 +125,8 @@ function drawWall(
   doc.setTextColor(MUTED);
   doc.setFontSize(8);
   doc.text(
-    `${wallW} x ${wallH} px — cabinets coloured by output port, numbered in sending order`,
+    overlay?.caption ??
+      `${wallW} x ${wallH} px — cabinets coloured by output port, numbered in sending order`,
     x,
     y + wallH * scale + 5,
   );
@@ -293,6 +313,63 @@ export function buildReport(input: ReportInput): jsPDF {
     y += powerNote.length * 3.6 + 6;
   }
 
+  // Circuits drawn by hand: a schedule, and the wall coloured by circuit. The
+  // table above is still the per-model sum; this is what was actually linked.
+  const drawn = circuitLoads(project, cabinetSpec, power.input);
+  if (drawn.length) {
+    doc.addPage();
+    page++;
+    header(doc, project, 'Drawn power circuits', page);
+    y = 26;
+    y = sectionTitle(doc, `Drawn power circuits — ${circuitBasis}, peak`, y);
+    autoTable(doc, {
+      startY: y,
+      theme: 'striped',
+      headStyles: { fillColor: ACCENT, fontSize: 8 },
+      styles: { fontSize: 8, cellPadding: 1.5 },
+      head: [['Circuit', 'Cabinets', 'Peak', 'Current', 'Allowed', 'Used']],
+      body: drawn.map((c) => [
+        c.circuit.name,
+        String(c.cabinets.length) + (c.unknownPower ? ` (${c.unknownPower} with no power figure)` : ''),
+        `${(c.peakW / 1000).toFixed(2)} kW`,
+        `${c.amps.toFixed(1)} A`,
+        `${c.usableAmps.toFixed(1)} A`,
+        `${Math.round(c.utilisation * 100)}%`,
+      ]),
+      margin: { left: 12, right: 12 },
+      didParseCell: (data) => {
+        if (data.section !== 'body' || data.column.index !== 5) return;
+        if (parseInt(String(data.cell.raw), 10) > 100) {
+          data.cell.styles.textColor = '#b91c1c';
+          data.cell.styles.fontStyle = 'bold';
+        }
+      },
+    });
+    y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 8;
+
+    const runOf = new Map<string, { index: number; position: number }>();
+    drawn.forEach((c, index) =>
+      c.cabinets.forEach((cab, i) => runOf.set(cab.inst.id, { index, position: i + 1 })),
+    );
+    const unpowered = map.cabinets.filter((c) => !runOf.has(c.inst.id)).length;
+    y = drawWall(doc, map, 12, y, pageW - 24, Math.max(40, 270 - y), {
+      runOf,
+      caption:
+        'Cabinets coloured by power circuit, numbered in link order' +
+        (unpowered ? ` — ${unpowered} in grey are on no circuit` : ''),
+    });
+    doc.setFontSize(8);
+    doc.setTextColor(MUTED);
+    doc.text(
+      'Each circuit is costed as one leg at the phase voltage. Which leg of a three-phase supply it is on is ' +
+        'not tracked, nor is the limit of the cabinet’s own link cable.',
+      12,
+      Math.min(y, 285),
+      { maxWidth: pageW - 24 },
+    );
+    doc.setTextColor(INK);
+  }
+
   const unverified = stats.byModel.filter((r) => !r.spec.verified);
   if (unverified.length) {
     doc.setFontSize(8);
@@ -330,19 +407,29 @@ export function buildReport(input: ReportInput): jsPDF {
       theme: 'striped',
       headStyles: { fillColor: ACCENT, fontSize: 8 },
       styles: { fontSize: 8, cellPadding: 1.4 },
-      head: [['Port', 'Link', 'Cabinets', 'Pixels', 'Capacity', 'Used', 'Headroom', 'Max fps']],
+      head: [['Port', 'Link', 'Cabinets', 'Pixels', 'Capacity', 'Used', 'Headroom', 'Max fps', 'Backup']],
+      // A backup port carries nothing until its primary fails, so it is listed
+      // at the load it would take over, and says whose.
       body: load.ports
-        .filter((p) => p.usedPx > 0)
-        .map((p) => [
-          p.port.label,
-          `${p.port.linkSpeedGbps} G`,
-          String(p.cabinets.length),
-          p.usedPx.toLocaleString(),
-          p.capacityPx.toLocaleString(),
-          `${Math.round(p.utilisation * 100)}%`,
-          p.headroomPx.toLocaleString(),
-          Number.isFinite(p.maxFrameRateHz) ? p.maxFrameRateHz.toFixed(0) : '—',
-        ]),
+        .filter((p) => p.usedPx > 0 || p.backupFor)
+        .map((p) => {
+          const px = p.usedPx || p.backupPx;
+          return [
+            p.port.label,
+            `${p.port.linkSpeedGbps} G`,
+            p.usedPx ? String(p.cabinets.length) : '—',
+            px.toLocaleString(),
+            p.capacityPx.toLocaleString(),
+            `${Math.round((p.capacityPx > 0 ? px / p.capacityPx : 0) * 100)}%`,
+            p.usedPx ? p.headroomPx.toLocaleString() : (p.capacityPx - px).toLocaleString(),
+            p.usedPx && Number.isFinite(p.maxFrameRateHz) ? p.maxFrameRateHz.toFixed(0) : '—',
+            p.backupFor
+              ? `for ${outputName(loads, p.backupFor.processorId, p.backupFor.portId)}`
+              : p.chain?.backup
+                ? outputName(loads, p.chain.backup.processorId, p.chain.backup.portId)
+                : '',
+          ];
+        }),
       margin: { left: 12, right: 12 },
       didParseCell: (data) => {
         if (data.section !== 'body' || data.column.index !== 5) return;
@@ -411,6 +498,5 @@ export function buildReport(input: ReportInput): jsPDF {
     { maxWidth: pageW - 24 },
   );
 
-  void cabinetSpec;
   return doc;
 }

@@ -9,6 +9,24 @@
  * with a breakout box (CVT8-5G, CVT10, Tessera XD) it runs from one of the box's
  * outputs, and the trunk is checked separately as the sum of them. See
  * `domain/breakout.ts`.
+ *
+ * BACKUP PORTS. A chain may name a second output that the far end of the run returns
+ * to (`Chain.backup`). In normal running it carries nothing; when the primary port, or
+ * a cable part way down the run, fails, it feeds the cabinets beyond the break from the
+ * other end, and in the worst case that is the whole chain. So:
+ *
+ *   - a backup output is costed at the whole chain's pixels, like the primary;
+ *   - it can carry no chain of its own, and back up one chain only;
+ *   - on the same processor it costs the device nothing extra (the same pixels, sent
+ *     twice), on a second processor it is charged to that one as well, because that is
+ *     the box that has to carry the wall when the first dies;
+ *   - a trunk is charged for a backup whose primary runs from a different trunk.
+ *
+ * This is a plan of which socket closes which loop, checked for capacity. It is NOT a
+ * check that the controller can be configured that way: which ports may pair, and
+ * whether a box does port or device backup at all, is the vendor's rule, and the
+ * library records only a coarse `ProcessorSpec.redundancy`. A box recorded as `none`
+ * is flagged; nothing finer is claimed.
  */
 
 import { outputLinks } from './breakout';
@@ -17,6 +35,7 @@ import type {
   CabinetInstance,
   CabinetSpec,
   Chain,
+  ChainBackup,
   PortSpec,
   ProcessorInstance,
   ProcessorSpec,
@@ -41,6 +60,10 @@ export interface PortLoad {
   headroomPx: number;
   /** Highest frame rate this load could run at, at the project bit depth. */
   maxFrameRateHz: number;
+  /** The chain this output closes the loop of, when it is somebody's backup. */
+  backupFor?: Chain;
+  /** That chain's pixels: what this output carries if the primary fails. */
+  backupPx: number;
 }
 
 /**
@@ -53,7 +76,10 @@ export interface PortLoad {
 export interface TrunkLoad {
   port: PortSpec;
   outputs: PortLoad[];
+  /** Includes `backupPx`. */
   usedPx: number;
+  /** Backups on this trunk whose primary runs from somewhere else. */
+  backupPx: number;
   capacityPx: number;
   utilisation: number;
 }
@@ -65,9 +91,28 @@ export interface ProcessorLoad {
   ports: PortLoad[];
   trunks: TrunkLoad[];
   usedPx: number;
+  /** Pixels this box stands by for: backups here of chains on another processor. */
+  backupPx: number;
   capacityPx: number;
+  /** Of `usedPx + backupPx`: the load if every chain it backs up comes over. */
   utilisation: number;
 }
+
+/** Pixels on a chain, from the cabinets that still exist. */
+function chainPixels(
+  chain: Chain,
+  cabinetById: Map<string, CabinetInstance>,
+  cabinetSpec: SpecLookup,
+): number {
+  return chain.cabinetIds.reduce((n, id) => {
+    const inst = cabinetById.get(id);
+    const spec = inst ? cabinetSpec(inst.specId) : undefined;
+    return n + (spec ? cabinetPixels(spec) : 0);
+  }, 0);
+}
+
+const sameOutput = (b: ChainBackup | undefined, processorId: string, portId: string) =>
+  !!b && b.processorId === processorId && b.portId === portId;
 
 export function computeLoads(
   project: Project,
@@ -95,6 +140,7 @@ export function computeLoads(
 
       const usedPx = cabinets.reduce((n, c) => n + cabinetPixels(c.spec), 0);
       const cap = portCapacity(port, project.signal);
+      const backupFor = project.chains.find((c) => sameOutput(c.backup, proc.id, port.id));
       return {
         processor: proc,
         processorSpec: spec,
@@ -110,6 +156,8 @@ export function computeLoads(
           usedPx > 0
             ? (cap.payloadBps / cap.bitsPerPixel / usedPx)
             : Infinity,
+        ...(backupFor ? { backupFor } : {}),
+        backupPx: backupFor ? chainPixels(backupFor, cabinetById, cabinetSpec) : 0,
       };
     });
 
@@ -117,12 +165,34 @@ export function computeLoads(
       .filter((port) => port.breakout)
       .map((port) => {
         const outputs = ports.filter((p) => p.trunk === port);
-        const used = outputs.reduce((n, p) => n + p.usedPx, 0);
+        // A backup whose primary is on this same trunk adds nothing to it: between
+        // them the two outputs never carry more than the one chain.
+        const backupPx = outputs
+          .filter(
+            (p) =>
+              p.backupFor &&
+              !(
+                p.backupFor.processorId === proc.id &&
+                outputs.some((o) => o.port.id === p.backupFor!.portId)
+              ),
+          )
+          .reduce((n, p) => n + p.backupPx, 0);
+        const used = outputs.reduce((n, p) => n + p.usedPx, 0) + backupPx;
         const cap = portCapacity(port, project.signal).capacityPx;
-        return { port, outputs, usedPx: used, capacityPx: cap, utilisation: cap > 0 ? used / cap : 0 };
+        return {
+          port,
+          outputs,
+          usedPx: used,
+          backupPx,
+          capacityPx: cap,
+          utilisation: cap > 0 ? used / cap : 0,
+        };
       });
 
     const usedPx = ports.reduce((n, p) => n + p.usedPx, 0);
+    const backupPx = ports
+      .filter((p) => p.backupFor && p.backupFor.processorId !== proc.id)
+      .reduce((n, p) => n + p.backupPx, 0);
     const capacityPx = processorCapacity(spec, project.signal);
     out.push({
       processor: proc,
@@ -130,8 +200,9 @@ export function computeLoads(
       ports,
       trunks,
       usedPx,
+      backupPx,
       capacityPx,
-      utilisation: capacityPx > 0 ? usedPx / capacityPx : 0,
+      utilisation: capacityPx > 0 ? (usedPx + backupPx) / capacityPx : 0,
     });
   }
   return out;
@@ -214,7 +285,7 @@ export function validateWiring(
         issues.push({
           severity: 'error',
           code: 'trunk-over-capacity',
-          message: `${load.processor.name} ${trunk.port.label} is over capacity: its ${trunk.port.breakout!.model} outputs carry ${trunk.usedPx.toLocaleString()} px between them on a ${trunk.capacityPx.toLocaleString()} px trunk (${Math.round(trunk.utilisation * 100)}%). Each output has room; the trunk does not.`,
+          message: `${load.processor.name} ${trunk.port.label} is over capacity: its ${trunk.port.breakout!.model} outputs carry ${trunk.usedPx.toLocaleString()} px between them${trunk.backupPx ? ` (${trunk.backupPx.toLocaleString()} px of that as backups)` : ''} on a ${trunk.capacityPx.toLocaleString()} px trunk (${Math.round(trunk.utilisation * 100)}%). Each output has room; the trunk does not.`,
           refs: trunk.outputs.flatMap((p) => (p.chain ? [p.chain.id] : [])),
         });
       }
@@ -227,8 +298,17 @@ export function validateWiring(
         message: `${load.processor.name} (${load.spec.model}) is over its device capacity: ${load.usedPx.toLocaleString()} px of ${load.capacityPx.toLocaleString()} px. The ports have room but the device does not.`,
         refs: [load.processor.id],
       });
+    } else if (load.usedPx + load.backupPx > load.capacityPx) {
+      issues.push({
+        severity: 'error',
+        code: 'processor-backup-over-capacity',
+        message: `${load.processor.name} (${load.spec.model}) could not take over the chains it backs up: its own ${load.usedPx.toLocaleString()} px plus ${load.backupPx.toLocaleString()} px of backups is more than its ${load.capacityPx.toLocaleString()} px.`,
+        refs: [load.processor.id],
+      });
     }
   }
+
+  issues.push(...validateBackups(project, loads));
 
   // A chain must name an output that exists. A file saved before breakout boxes were
   // modelled has chains patched to the trunk itself (`out1-opt1`), which is not
@@ -290,6 +370,98 @@ export function validateWiring(
   }
 
   return issues;
+}
+
+/** Where a chain runs from, as a tech would say it: "MX40 Pro 1 ETH 3". */
+export function outputName(loads: ProcessorLoad[], processorId: string, portId: string): string {
+  const load = loads.find((l) => l.processor.id === processorId);
+  const port = load?.ports.find((p) => p.port.id === portId);
+  return load && port ? `${load.processor.name} ${port.port.label}` : portId;
+}
+
+/** Every check on `Chain.backup`. See "Backup ports" at the top of this file. */
+function validateBackups(project: Project, loads: ProcessorLoad[]): Issue[] {
+  const issues: Issue[] = [];
+  const flaggedNone = new Set<string>();
+
+  for (const chain of project.chains) {
+    const b = chain.backup;
+    if (!b) continue;
+    const from = outputName(loads, chain.processorId, chain.portId);
+    const load = loads.find((l) => l.processor.id === b.processorId);
+    const port = load?.ports.find((p) => p.port.id === b.portId);
+
+    if (!load || !port) {
+      issues.push({
+        severity: 'error',
+        code: 'backup-no-such-output',
+        message: `The backup for ${from} names an output that does not exist any more. Pick another, or take the backup off.`,
+        refs: [...chain.cabinetIds],
+      });
+      continue;
+    }
+    const to = `${load.processor.name} ${port.port.label}`;
+
+    if (b.processorId === chain.processorId && b.portId === chain.portId) {
+      issues.push({
+        severity: 'error',
+        code: 'backup-same-port',
+        message: `${from} is set as its own backup.`,
+        refs: [...chain.cabinetIds],
+      });
+      continue;
+    }
+    if (port.chain) {
+      issues.push({
+        severity: 'error',
+        code: 'backup-port-in-use',
+        message: `${to} is the backup for ${from} and also carries ${port.cabinets.length} cabinet(s) of its own. A backup port can do one or the other.`,
+        refs: [...chain.cabinetIds],
+      });
+    }
+    if (port.backupFor && port.backupFor.id !== chain.id) {
+      issues.push({
+        severity: 'error',
+        code: 'backup-port-shared',
+        message: `${to} is set as the backup for more than one chain. It can close one loop.`,
+        refs: [...chain.cabinetIds],
+      });
+    } else if (port.backupPx > port.capacityPx) {
+      issues.push({
+        severity: 'error',
+        code: 'backup-over-capacity',
+        message: `${to} cannot back up ${from}: the chain is ${port.backupPx.toLocaleString()} px and that output carries ${port.capacityPx.toLocaleString()} px.`,
+        refs: [...chain.cabinetIds],
+      });
+    }
+    for (const l of [load, loads.find((x) => x.processor.id === chain.processorId)]) {
+      if (l && l.spec.redundancy === 'none' && !flaggedNone.has(l.processor.id)) {
+        flaggedNone.add(l.processor.id);
+        issues.push({
+          severity: 'warning',
+          code: 'backup-not-listed',
+          message: `${l.processor.name} (${l.spec.model}) is recorded as having no backup mode. Check its manual before relying on a backup port.`,
+          refs: [l.processor.id],
+        });
+      }
+    }
+  }
+  return issues;
+}
+
+/**
+ * The outputs a chain could take as its backup: nothing patched to them, and not
+ * already somebody else's backup. Its own port is left out.
+ */
+export function backupCandidates(loads: ProcessorLoad[], chain: Chain): PortLoad[] {
+  return loads.flatMap((l) =>
+    l.ports.filter(
+      (p) =>
+        !p.chain &&
+        (!p.backupFor || p.backupFor.id === chain.id) &&
+        !(l.processor.id === chain.processorId && p.port.id === chain.portId),
+    ),
+  );
 }
 
 /** Count steps in a chain where consecutive cabinets do not touch. */
@@ -432,9 +604,14 @@ export function autoWire(
     const spec = processorSpec(proc.specId);
     if (!spec) continue;
     for (const { port, trunk } of outputLinks(spec)) {
+      // A kept chain's port is taken, and so is the port that closes its loop.
       const taken =
         options.skipPatched &&
-        project.chains.some((c) => c.processorId === proc.id && c.portId === port.id);
+        project.chains.some(
+          (c) =>
+            (c.processorId === proc.id && c.portId === port.id) ||
+            sameOutput(c.backup, proc.id, port.id),
+        );
       if (!taken) slots.push({ proc, spec, port, trunk });
     }
   }
@@ -539,7 +716,7 @@ export function systemSummary(loads: ProcessorLoad[], signal: SignalFormat) {
   const capacityPx = loads.reduce((n, l) => n + l.capacityPx, 0);
   const portCount = loads.reduce((n, l) => n + l.ports.length, 0);
   const portsUsed = loads.reduce(
-    (n, l) => n + l.ports.filter((p) => p.usedPx > 0).length,
+(n, l) => n + l.ports.filter((p) => p.usedPx > 0 || p.backupFor).length,
     0,
   );
   return {

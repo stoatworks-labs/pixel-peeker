@@ -5,7 +5,13 @@
 
 import { useMemo, useState } from 'react';
 import { useProcessorSpecs, useStore } from '../state/store';
-import { chainColour, DEFAULT_AUTOWIRE, type WirePattern } from '../domain/wiring';
+import {
+  backupCandidates,
+  chainColour,
+  DEFAULT_AUTOWIRE,
+  outputName,
+  type WirePattern,
+} from '../domain/wiring';
 import { buildPixelMap } from '../domain/pixelmap';
 import { buildResolumeXml, buildSliceCsv } from '../export/resolume';
 import { driveCheck } from '../domain/capacity';
@@ -78,7 +84,7 @@ function ProcessorsSection() {
 
       {!project.processors.length && (
         <div className="empty">
-          No processors yet. Add one, then use auto-wire to patch the wall.
+          No processors yet. Add one, then auto-wire the wall or draw the runs by hand.
         </div>
       )}
     </div>
@@ -89,8 +95,10 @@ function WiringSection() {
   const runAutoWire = useStore((s) => s.runAutoWire);
   const clearWiring = useStore((s) => s.clearWiring);
   const hasProcessors = useStore((s) => s.project.processors.length > 0);
+  const hasChains = useStore((s) => s.project.chains.length > 0);
   const [pattern, setPattern] = useState<WirePattern>(DEFAULT_AUTOWIRE.pattern);
   const [fillTo, setFillTo] = useState(DEFAULT_AUTOWIRE.fillTo);
+  const [keep, setKeep] = useState(false);
   const [notes, setNotes] = useState<string[]>([]);
 
   return (
@@ -123,13 +131,17 @@ function WiringSection() {
           style={{ flex: 1 }}
           disabled={!hasProcessors}
           onClick={() =>
-            setNotes(runAutoWire({ pattern, fillTo, skipPatched: false }))
+            setNotes(runAutoWire({ pattern, fillTo, skipPatched: keep && hasChains }))
           }
         >
           Auto-wire
         </button>
         <button onClick={() => { clearWiring(); setNotes([]); }}>Clear</button>
       </div>
+      <label className="check-row">
+        <input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} />
+        Keep the runs already wired, and wire the rest
+      </label>
       <div className="note">
         Ports are filled in order to {Math.round(fillTo * 100)}% of capacity, leaving{' '}
         {100 - Math.round(fillTo * 100)}% headroom for a frame-rate or bit-depth change.
@@ -139,18 +151,125 @@ function WiringSection() {
           {n}
         </div>
       ))}
+      <DrawByHand />
     </div>
+  );
+}
+
+/**
+ * Pick an output and draw its run on the wall. The drawing itself is WallCanvas's; this
+ * chooses what it draws onto, and sets the backup port for the run in hand.
+ */
+function DrawByHand() {
+  const loads = useStore((s) => s.derived.loads);
+  const activePort = useStore((s) => s.activePort);
+  const drawOnPort = useStore((s) => s.drawOnPort);
+  const clearPort = useStore((s) => s.clearPort);
+  const setChainBackup = useStore((s) => s.setChainBackup);
+  const [pick, setPick] = useState('');
+
+  const outputs = loads.flatMap((l) =>
+    l.ports.map((p) => ({ key: `${l.processor.id}|${p.port.id}`, load: l, port: p })),
+  );
+  if (!outputs.length) return null;
+
+  const activeKey = activePort ? `${activePort.processorId}|${activePort.portId}` : null;
+  const chosen = outputs.find((o) => o.key === (activeKey ?? pick)) ?? outputs[0];
+  const chain = activeKey ? chosen.port.chain : undefined;
+  const candidates = chain ? backupCandidates(loads, chain) : [];
+  const backupKey = chain?.backup ? `${chain.backup.processorId}|${chain.backup.portId}` : '';
+  const toPort = (key: string) => {
+    const [processorId, portId] = key.split('|');
+    return { processorId, portId };
+  };
+
+  return (
+    <>
+      <div className="field" style={{ marginTop: 10 }}>
+        <label>Draw a run by hand, from</label>
+        <select
+          value={chosen.key}
+          onChange={(e) => {
+            setPick(e.target.value);
+            if (activePort) drawOnPort(toPort(e.target.value));
+          }}
+        >
+          {loads.map((l) => (
+            <optgroup key={l.processor.id} label={l.processor.name}>
+              {l.ports.map((p) => (
+                <option key={p.port.id} value={`${l.processor.id}|${p.port.id}`}>
+                  {p.port.label}
+                  {p.backupFor
+                    ? ' (a backup)'
+                    : p.usedPx > 0
+                      ? ` (${Math.round(p.utilisation * 100)}%)`
+                      : ''}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+      </div>
+      <div className="row" style={{ marginTop: 6 }}>
+        <button
+          className={activePort ? 'primary' : ''}
+          style={{ flex: 1 }}
+          onClick={() => drawOnPort(activePort ? null : toPort(chosen.key))}
+        >
+          {activePort ? 'Done drawing' : 'Draw on the wall'}
+        </button>
+        <button
+          disabled={!chosen.port.chain}
+          onClick={() => clearPort(chosen.load.processor.id, chosen.port.port.id)}
+          title="Take every cabinet off this port"
+        >
+          Unpatch
+        </button>
+      </div>
+      {activePort && (
+        <div className="field" style={{ marginTop: 6 }}>
+          <label>Backup port for this run</label>
+          <select
+            value={backupKey}
+            disabled={!chain}
+            onChange={(e) =>
+              chain && setChainBackup(chain.id, e.target.value ? toPort(e.target.value) : null)
+            }
+          >
+            <option value="">None</option>
+            {/* A backup that has since gone wrong is still shown, so it can be seen and changed. */}
+            {chain?.backup && !candidates.some((c) => `${c.processor.id}|${c.port.id}` === backupKey) && (
+              <option value={backupKey}>
+                {outputName(loads, chain.backup.processorId, chain.backup.portId)} (check)
+              </option>
+            )}
+            {candidates.map((c) => (
+              <option key={`${c.processor.id}|${c.port.id}`} value={`${c.processor.id}|${c.port.id}`}>
+                {c.processor.name} {c.port.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+      <div className="note">
+        Drag across the cabinets in the order the cable runs. The backup port is the one the
+        last cabinet goes back to. It is checked for capacity, not against what the processor
+        lets you pair.
+      </div>
+    </>
   );
 }
 
 function PortLoadingSection() {
   const loads = useStore((s) => s.derived.loads);
   const chains = useStore((s) => s.project.chains);
+  const activePort = useStore((s) => s.activePort);
+  const drawOnPort = useStore((s) => s.drawOnPort);
 
   const colourOf = new Map<string, string>();
   chains.forEach((c, i) => colourOf.set(c.id, c.colour ?? chainColour(i)));
 
-  const used = loads.flatMap((l) => l.ports.filter((p) => p.usedPx > 0));
+  const used = loads.flatMap((l) => l.ports.filter((p) => p.usedPx > 0 || p.backupFor));
   if (!used.length) return null;
 
   return (
@@ -170,16 +289,25 @@ function PortLoadingSection() {
         <tbody>
           {loads.map((load) =>
             load.ports
-              .filter((p) => p.usedPx > 0)
+              .filter((p) => p.usedPx > 0 || p.backupFor)
               .map((p) => {
-                const pct = Math.round(p.utilisation * 100);
+                // A backup port carries its chain's pixels when it takes over.
+                const px = p.usedPx || p.backupPx;
+                const pct = p.capacityPx > 0 ? Math.round((px / p.capacityPx) * 100) : 0;
+                const isActive =
+                  activePort?.processorId === load.processor.id && activePort.portId === p.port.id;
+                const backup = p.chain?.backup;
                 return (
                   <tr
                     key={`${load.processor.id}-${p.port.id}`}
-                    className={pct > 100 ? 'over' : pct > 90 ? 'tight' : ''}
-                    title={`${p.usedPx.toLocaleString()} of ${p.capacityPx.toLocaleString()} px — max ${
+                    className={`${pct > 100 ? 'over' : pct > 90 ? 'tight' : ''}${isActive ? ' active' : ''}`}
+                    style={{ cursor: 'pointer' }}
+                    onClick={() =>
+                      drawOnPort(isActive ? null : { processorId: load.processor.id, portId: p.port.id })
+                    }
+                    title={`${px.toLocaleString()} of ${p.capacityPx.toLocaleString()} px — max ${
                       Number.isFinite(p.maxFrameRateHz) ? p.maxFrameRateHz.toFixed(1) : '∞'
-                    } Hz at this load`}
+                    } Hz at this load. Click to draw this run on the wall.`}
                   >
                     <td>
                       <span
@@ -187,9 +315,19 @@ function PortLoadingSection() {
                         style={{ background: p.chain ? colourOf.get(p.chain.id) : 'transparent' }}
                       />
                       {p.port.label}
+                      {p.backupFor && (
+                        <div className="sub">
+                          backup for {outputName(loads, p.backupFor.processorId, p.backupFor.portId)}
+                        </div>
+                      )}
+                      {backup && (
+                        <div className="sub">
+                          backup: {outputName(loads, backup.processorId, backup.portId)}
+                        </div>
+                      )}
                     </td>
-                    <td style={{ textAlign: 'right' }}>{p.cabinets.length}</td>
-                    <td style={{ textAlign: 'right' }}>{p.usedPx.toLocaleString()}</td>
+                    <td style={{ textAlign: 'right' }}>{p.cabinets.length || '—'}</td>
+                    <td style={{ textAlign: 'right' }}>{px.toLocaleString()}</td>
                     <td style={{ textAlign: 'right' }}>{pct}%</td>
                   </tr>
                 );
@@ -233,6 +371,13 @@ function PowerSection() {
   const plan = useStore((s) => s.project.power);
   const byModel = useStore((s) => s.derived.stats.byModel);
   const setPower = useStore((s) => s.setPower);
+  const drawn = useStore((s) => s.derived.circuits);
+  const cabinetCount = useStore((s) => s.project.cabinets.length);
+  const activeCircuitId = useStore((s) => s.activeCircuitId);
+  const addCircuit = useStore((s) => s.addCircuit);
+  const removeCircuit = useStore((s) => s.removeCircuit);
+  const renameCircuit = useStore((s) => s.renameCircuit);
+  const drawOnCircuit = useStore((s) => s.drawOnCircuit);
   const c = useMemo(() => wallCircuits(byModel, resolvePowerPlan(plan)), [byModel, plan]);
   const { supply, breakerAmps, derate } = c.input;
 
@@ -325,9 +470,59 @@ function PowerSection() {
           records pixels only), so their circuits are not counted.
         </div>
       ))}
+      <h3 className="subhead">
+        Drawn circuits{' '}
+        {drawn.length > 0 && (
+          <span className="count">
+            {drawn.reduce((n, d) => n + d.cabinets.length, 0)} of {cabinetCount} cabinets
+          </span>
+        )}
+      </h3>
+      {drawn.map((d, i) => {
+        const pct = Math.round(d.utilisation * 100);
+        const isActive = d.circuit.id === activeCircuitId;
+        return (
+          <div key={d.circuit.id} className={`circuit${isActive ? ' active' : ''}`}>
+            <div className="row">
+              <span className="swatch" style={{ background: chainColour(i) }} />
+              <input
+                value={d.circuit.name}
+                onChange={(e) => renameCircuit(d.circuit.id, e.target.value)}
+                aria-label="Circuit name"
+              />
+              <button
+                className={isActive ? 'primary' : ''}
+                onClick={() => drawOnCircuit(isActive ? null : d.circuit.id)}
+              >
+                {isActive ? 'Done' : 'Draw'}
+              </button>
+              <button className="danger" onClick={() => removeCircuit(d.circuit.id)} title="Remove this circuit">
+                ✕
+              </button>
+            </div>
+            <div className="figs" style={{ fontSize: 11, color: 'var(--muted)', marginTop: 4 }}>
+              {d.cabinets.length} cabinet{d.cabinets.length === 1 ? '' : 's'} · {d.amps.toFixed(1)} of{' '}
+              {d.usableAmps.toFixed(1)} A · {pct}%
+            </div>
+            <div className={`meter ${pct > 100 ? 'over' : pct > 90 ? 'tight' : ''}`}>
+              <div style={{ width: `${Math.min(100, pct)}%` }} />
+            </div>
+          </div>
+        );
+      })}
+      <div className="row" style={{ marginTop: 8 }}>
+        <button style={{ flex: 1 }} disabled={!cabinetCount} onClick={() => drawOnCircuit(addCircuit())}>
+          Add a circuit and draw it
+        </button>
+      </div>
       <div className="note">
-        Peak power, steady state. Inrush at switch-on is not modelled, and sizing a circuit is a
-        job for whoever signs off the distro.
+        A drawn circuit is one outlet and the cabinets linked off it, in cable order, costed at
+        peak on the supply and breaker above. Models can be mixed. On three phase each circuit
+        is one leg; which leg is not tracked.
+      </div>
+      <div className="note">
+        Peak power, steady state. Inrush at switch-on is not modelled, nor the limit of the
+        cabinet's own link cable, and sizing a circuit is a job for whoever signs off the distro.
       </div>
     </div>
   );
@@ -484,7 +679,7 @@ function ExportSection() {
                 const { buildCabinetScheduleCsv } = await import('../export/novastar');
                 download(
                   `${slug}-cabinet-schedule.csv`,
-                  buildCabinetScheduleCsv(map),
+                  buildCabinetScheduleCsv(map, project, loads),
                   'text/csv',
                 );
               }}

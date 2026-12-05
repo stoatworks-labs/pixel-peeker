@@ -13,13 +13,15 @@ import { CABINET_LIBRARY } from '../data/cabinets';
 import { PROCESSOR_LIBRARY, RECEIVER_LIBRARY } from '../data/processors';
 import type {
   CabinetSpec,
+  ChainBackup,
   PowerPlan,
   Project,
   ProcessorSpec,
   ReceivingCardSpec,
   SignalFormat,
 } from '../domain/types';
-import { DEFAULT_POWER_PLAN } from '../domain/power-line';
+import { DEFAULT_POWER_PLAN, resolvePowerPlan } from '../domain/power-line';
+import { circuitLoads, validateCircuits, type CircuitLoad } from '../domain/power-circuits';
 import { buildGrid, snap, validateWall, wallStats } from '../domain/wall';
 import type { Issue } from '../domain/wall';
 import {
@@ -51,8 +53,17 @@ export function emptyProject(): Project {
 interface Derived {
   stats: ReturnType<typeof wallStats>;
   loads: ProcessorLoad[];
+  circuits: CircuitLoad[];
   issues: Issue[];
 }
+
+/**
+ * What a press on the wall does. `wire` and `power` draw a run: the cabinets the pointer
+ * crosses join the active port's chain, or the active circuit, in the order crossed.
+ */
+export type Tool = 'select' | 'place' | 'wire' | 'power';
+/** Which runs the wall is coloured by. */
+export type Layer = 'data' | 'power' | 'none';
 
 interface State {
   project: Project;
@@ -60,6 +71,12 @@ interface State {
   selectedChain: string | null;
   /** Spec chosen in the library, used by click-to-place. */
   activeSpecId: string | null;
+  tool: Tool;
+  layer: Layer;
+  /** The output the wire tool draws onto. */
+  activePort: ChainBackup | null;
+  /** The circuit the power tool draws onto. */
+  activeCircuitId: string | null;
   past: Project[];
   future: Project[];
 
@@ -107,6 +124,20 @@ interface State {
   clearWiring: () => void;
   setChainOrder: (chainId: string, cabinetIds: string[]) => void;
   patchCabinetsTo: (processorId: string, portId: string, cabinetIds: string[]) => void;
+  /** Take cabinets off whatever port they are on. */
+  unpatchCabinets: (cabinetIds: string[]) => void;
+  /** Empty one output: its chain goes, and its backup with it. */
+  clearPort: (processorId: string, portId: string) => void;
+  setChainBackup: (chainId: string, backup: ChainBackup | null) => void;
+
+  /** Add an empty circuit and return its id. */
+  addCircuit: () => string;
+  removeCircuit: (id: string) => void;
+  renameCircuit: (id: string, name: string) => void;
+  /** Link cabinets onto the end of a circuit, taking them off any other. */
+  addToCircuit: (circuitId: string, cabinetIds: string[]) => void;
+  unpowerCabinets: (cabinetIds: string[]) => void;
+  clearCircuits: () => void;
 
   addCustomCabinet: (spec: CabinetSpec) => void;
   addCustomProcessor: (spec: ProcessorSpec) => void;
@@ -115,6 +146,12 @@ interface State {
   select: (ids: string[], additive?: boolean) => void;
   selectChain: (id: string | null) => void;
   setActiveSpec: (id: string | null) => void;
+  setTool: (tool: Tool) => void;
+  setLayer: (layer: Layer) => void;
+  /** Choose the output to draw onto and pick up the wire tool; null puts it down. */
+  drawOnPort: (port: ChainBackup | null) => void;
+  /** The same for a power circuit. */
+  drawOnCircuit: (id: string | null) => void;
 }
 
 function derive(
@@ -124,11 +161,14 @@ function derive(
 ): Derived {
   const stats = wallStats(project, cabinetSpec);
   const loads = computeLoads(project, cabinetSpec, processorSpec);
+  const plan = resolvePowerPlan(project.power);
+  const circuits = circuitLoads(project, cabinetSpec, plan);
   const issues = [
     ...validateWall(project, cabinetSpec),
     ...validateWiring(project, loads, cabinetSpec),
+    ...validateCircuits(project, circuits, plan),
   ];
-  return { stats, loads, issues };
+  return { stats, loads, circuits, issues };
 }
 
 const HISTORY_LIMIT = 50;
@@ -164,6 +204,10 @@ export const useStore = create<State>((set, get) => {
     selectedCabinets: [],
     selectedChain: null,
     activeSpecId: CABINET_LIBRARY[0]?.id ?? null,
+    tool: 'select',
+    layer: 'data',
+    activePort: null,
+    activeCircuitId: null,
     past: [],
     future: [],
     derived: derive(initial, cabinetSpec, processorSpec),
@@ -205,7 +249,16 @@ export const useStore = create<State>((set, get) => {
       // Install the project before deriving: the spec lookups read the project's own
       // custom specs from the store, so deriving first would resolve them against the
       // document being replaced (an imported VMP wall is all custom specs).
-      set({ project: p, past: [], future: [], selectedCabinets: [], selectedChain: null });
+      set({
+        project: p,
+        past: [],
+        future: [],
+        selectedCabinets: [],
+        selectedChain: null,
+        tool: 'select',
+        activePort: null,
+        activeCircuitId: null,
+      });
       set({ derived: derive(p, cabinetSpec, processorSpec) });
     },
 
@@ -256,11 +309,15 @@ export const useStore = create<State>((set, get) => {
       const set_ = new Set(ids);
       commit((d) => {
         d.cabinets = d.cabinets.filter((c) => !set_.has(c.id));
-        // Keep wiring consistent: drop deleted cabinets from every chain.
+        // Keep wiring consistent: drop deleted cabinets from every chain and circuit.
         for (const chain of d.chains) {
           chain.cabinetIds = chain.cabinetIds.filter((id) => !set_.has(id));
         }
         d.chains = d.chains.filter((c) => c.cabinetIds.length > 0);
+        // A circuit somebody added stays, empty: it is an outlet on the distro.
+        for (const circuit of d.circuits ?? []) {
+          circuit.cabinetIds = circuit.cabinetIds.filter((id) => !set_.has(id));
+        }
       });
       set({ selectedCabinets: [] });
     },
@@ -274,6 +331,7 @@ export const useStore = create<State>((set, get) => {
         const rows = Math.floor(d.canvas.heightMm / spec.heightMm);
         d.cabinets = buildGrid(spec, cols, rows, 0, 0, () => nextId('cab'));
         d.chains = [];
+        for (const circuit of d.circuits ?? []) circuit.cabinetIds = [];
       }),
 
     addProcessor: (specId) =>
@@ -292,6 +350,9 @@ export const useStore = create<State>((set, get) => {
       commit((d) => {
         d.processors = d.processors.filter((p) => p.id !== id);
         d.chains = d.chains.filter((c) => c.processorId !== id);
+        for (const chain of d.chains) {
+          if (chain.backup?.processorId === id) delete chain.backup;
+        }
       }),
 
     renameProcessor: (id, name) =>
@@ -346,6 +407,77 @@ export const useStore = create<State>((set, get) => {
         d.chains = d.chains.filter((c) => c.cabinetIds.length > 0);
       }),
 
+    unpatchCabinets: (cabinetIds) =>
+      commit((d) => {
+        const going = new Set(cabinetIds);
+        for (const chain of d.chains) {
+          chain.cabinetIds = chain.cabinetIds.filter((id) => !going.has(id));
+        }
+        d.chains = d.chains.filter((c) => c.cabinetIds.length > 0);
+      }),
+
+    clearPort: (processorId, portId) =>
+      commit((d) => {
+        d.chains = d.chains.filter(
+          (c) => !(c.processorId === processorId && c.portId === portId),
+        );
+      }),
+
+    setChainBackup: (chainId, backup) =>
+      commit((d) => {
+        const chain = d.chains.find((c) => c.id === chainId);
+        if (!chain) return;
+        if (backup) chain.backup = backup;
+        else delete chain.backup;
+      }),
+
+    addCircuit: () => {
+      const id = nextId('circuit');
+      commit((d) => {
+        const circuits = (d.circuits ??= []);
+        // The lowest free number, so deleting Circuit 2 of 3 does not make two Circuit 3s.
+        let n = 1;
+        while (circuits.some((c) => c.name === `Circuit ${n}`)) n++;
+        circuits.push({ id, name: `Circuit ${n}`, cabinetIds: [] });
+      });
+      return id;
+    },
+
+    removeCircuit: (id) => {
+      commit((d) => { d.circuits = (d.circuits ?? []).filter((c) => c.id !== id); });
+      if (get().activeCircuitId === id) set({ activeCircuitId: null, tool: 'select' });
+    },
+
+    renameCircuit: (id, name) =>
+      commit((d) => {
+        const c = d.circuits?.find((x) => x.id === id);
+        if (c) c.name = name;
+      }),
+
+    addToCircuit: (circuitId, cabinetIds) =>
+      commit((d) => {
+        const target = d.circuits?.find((c) => c.id === circuitId);
+        if (!target) return;
+        const moving = new Set(cabinetIds);
+        for (const c of d.circuits ?? []) {
+          c.cabinetIds = c.cabinetIds.filter((id) => !moving.has(id));
+        }
+        target.cabinetIds.push(...cabinetIds);
+      }),
+
+    unpowerCabinets: (cabinetIds) =>
+      commit((d) => {
+        const going = new Set(cabinetIds);
+        for (const c of d.circuits ?? []) {
+          c.cabinetIds = c.cabinetIds.filter((id) => !going.has(id));
+        }
+      }),
+
+    clearCircuits: () => {
+      commit((d) => { d.circuits = []; });
+      set({ activeCircuitId: null, tool: get().tool === 'power' ? 'select' : get().tool });
+    },
+
     addCustomCabinet: (spec) => commit((d) => { d.customCabinets.push(spec); }),
     addCustomProcessor: (spec) => commit((d) => { d.customProcessors.push(spec); }),
 
@@ -358,6 +490,32 @@ export const useStore = create<State>((set, get) => {
       })),
     selectChain: (id) => set({ selectedChain: id, selectedCabinets: [] }),
     setActiveSpec: (id) => set({ activeSpecId: id }),
+    setTool: (tool) =>
+      set((s) => ({
+        tool,
+        // Putting a drawing tool down lets go of what it was drawing onto.
+        activePort: tool === 'wire' ? s.activePort : null,
+        activeCircuitId: tool === 'power' ? s.activeCircuitId : null,
+      })),
+    // A drawing tool only makes sense on its own layer: leaving the layer puts it down.
+    setLayer: (layer) =>
+      set((s) =>
+        (s.tool === 'wire' && layer !== 'data') || (s.tool === 'power' && layer !== 'power')
+          ? { layer, tool: 'select', activePort: null, activeCircuitId: null }
+          : { layer },
+      ),
+    drawOnPort: (port) =>
+      set(
+        port
+          ? { activePort: port, activeCircuitId: null, tool: 'wire', layer: 'data', selectedCabinets: [] }
+          : { activePort: null, tool: 'select' },
+      ),
+    drawOnCircuit: (id) =>
+      set(
+        id
+          ? { activeCircuitId: id, activePort: null, tool: 'power', layer: 'power', selectedCabinets: [] }
+          : { activeCircuitId: null, tool: 'select' },
+      ),
   };
 });
 

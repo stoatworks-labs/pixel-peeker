@@ -602,3 +602,15 @@ kbd {
   color: var(--sw-navy-ink-2);
   white-space: nowrap;
 }
+
+/* Hand-drawn runs: the port and the circuit being drawn onto, and drawn circuits */
+
+.ports tr.active td { background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
+.ports tr:hover td { background: var(--panel-2); }
+.ports .sub { color: var(--muted); font-size: 10px; margin-left: 14px; }
+.subhead { margin: 12px 0 6px; font-size: 12px; font-weight: 700; color: var(--ink); }
+.subhead .count { color: var(--accent); font-weight: 500; }
+.circuit { margin-top: 8px; padding: 6px; border: 1px solid var(--line); border-radius: var(--radius); }
+.circuit.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--panel)); }
+.circuit .swatch { flex: none; width: 10px; height: 10px; border-radius: 2px; }
+.circuit input { flex: 1; min-width: 0; }

@@ -67,7 +67,26 @@ NovaStar and Brompton controllers, with their real port counts, input connectors
 capacity limits**. The device limit is separate from the sum of the ports, and it's the one that
 catches people out.
 
-**Auto-wire** in serpentine or column order to a chosen fill limit, or patch ports by hand.
+**Auto-wire** in serpentine or column order to a chosen fill limit.
+
+**Or draw a run by hand.** Pick an output under *Draw a run by hand, from* (or click its row in
+the port table) and press **Draw on the wall**. Drag across the cabinets in the order the cable
+runs: each one you cross joins the end of the run, numbered as it goes. A cabinet that was on
+another port moves to this one. Click a cabinet that's already on the run to take it off. Drag
+again to carry on from where you stopped, so a run can turn corners in as many strokes as it
+takes. Each stroke is one undo step. Esc, or **Done drawing**, puts the tool down.
+
+Tick **Keep the runs already wired, and wire the rest** and auto-wire leaves your runs alone and
+fills in around them, which is the quick way to fix the two ports it got wrong.
+
+**Backup ports.** With a run selected, *Backup port for this run* names the output its last
+cabinet goes back to. That port is then held for it: auto-wire won't use it, the port table lists
+it at the load it would take over, and the wall marks the run's far end with a ring. It's checked
+for what I can check from a datasheet: that the backup can carry the whole chain, that nothing
+else is on it, that the processor has the capacity to take over, and that the trunk does if the
+two are on different ones. It is **not** checked against which ports your processor will let you
+pair, or how its backup mode has to be set up. That's in the vendor's manual, and I haven't had
+this on a real processor.
 
 Every port shows its load, its headroom, and the highest frame rate it could sustain at that load.
 That last figure is the one to check before you promise 60 Hz on a 10-bit wall.
@@ -97,6 +116,12 @@ gives **cabinets per circuit** and **circuits per cabinet model**, and the PDF r
 - **Always on peak power**, the all-white, full-brightness figure. A distro sized on average power
   trips on the first white holding slide.
 - **Three phase is counted per leg**, at the phase voltage: a 400 V supply feeds the panels at 230 V.
+- **Drawn circuits.** *Add a circuit and draw it*, then drag across the cabinets in the order
+  the power links from one to the next, the same way a data run is drawn. Each circuit shows its
+  peak current against what the breaker allows, models can be mixed, and the **Power** button
+  under the wall shows the circuits instead of the data runs. Once one circuit is drawn, the
+  checks list any cabinet that isn't on one. A circuit is one leg; which leg of a three-phase
+  supply it's on isn't tracked, and neither is the limit of the cabinet's own link cable.
 - **Steady state only.** Inrush at switch-on isn't modelled, and it's why a wall is powered up in
   sections. Sizing a circuit is a job for whoever signs off the distro.
 
@@ -130,6 +155,8 @@ line-calc.stoatworks-labs.com, which now redirects here.
 - **A device that runs out before its ports do**
 - An input too small to carry the wall
 - Panels that can't reach the refresh rate you want
+- A backup port that couldn't carry its chain, or is already in use
+- A drawn power circuit over its breaker, and cabinets left off every circuit
 - **Chains that jump around the wall**: legal on paper, miserable in a truck
 
 ---
@@ -137,7 +164,10 @@ line-calc.stoatworks-labs.com, which now redirects here.
 ## Exports
 
 A PDF report, a Resolume Advanced Output XML, a cabinet schedule CSV, a screen-configuration brief
-for the processor vendors' own software, and a versioned JSON interchange file.
+for the processor vendors' own software, and a versioned JSON interchange file. Backup ports and
+drawn power circuits are in all four of the wiring ones: a Backup column and a circuits page in
+the PDF, three columns on the end of the CSV, lines in the brief, and `backup`, `backupFor` and
+`powerCircuits` in the JSON.
 
 > **Use `Export → JSON` when handing a wall to another tool**, not *Save project*. The project file
 > stores cabinets as library references in millimetres, which other tools can't resolve to pixels.

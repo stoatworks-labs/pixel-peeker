@@ -28,7 +28,8 @@ src/
     capacity.ts    THE IMPORTANT FILE — port/device capacity + refresh feasibility
     wall.ts        Geometry, derived physical figures, layout validation
     snapping.ts    Placement snapping, 45° drag constraint, adjacent-slot search
-    wiring.ts      Port loading, wiring validation, auto-wire
+    wiring.ts      Port loading, wiring validation, auto-wire, backup ports
+    power-circuits.ts  Circuits drawn onto cabinets: load per circuit and its checks
     breakout.ts    Breakout boxes (CVT8-5G, CVT10, Tessera XD/XD-T): a trunk port's outputs, see 4.8
     pixelmap.ts    Shared pixel-space map that every export builds on
     power-line.ts  Cabinets per power circuit (breaker, 80% derate, phase voltage), and
@@ -286,6 +287,11 @@ which is marked preliminary.
 - Resolume Arena 7.27 preset export, schema taken from real Arena files
 - Wall geometry, stats, layout validation
 - Auto-wire (serpentine/column/row) with fill limits, and wiring validation
+- Drawing by hand (2026-12-05, triage#10): a data run from a chosen output and power
+  circuits, as strokes across the wall (`rectsAlongSegment` in `wall.ts`, the `wire` and
+  `power` tools in `WallCanvas`); `Chain.backup` and its capacity checks; all of it in the
+  four wiring exports (21 tests). Driven by hand in a browser on a 16 × 9 wall with an
+  MX40 Pro. Not run against a processor.
 - Breakout boxes: chains on CVT8-5G / CVT10 / XD / XD-T outputs, trunk checked as their sum (18 tests)
 - Pixel map, PDF report, cabinet schedule, config brief, JSON interchange (9 tests);
   the map divides by the true pitch (width / pixels), not the datasheet's rounded label (3 tests)
@@ -317,12 +323,14 @@ which is marked preliminary.
   called from `wiring.ts` and `export/novastar.ts` with only the port in scope.
 - **Resolume XML** uses a verified schema but this app's slice arrangement has not been
   opened in a running Arena.
-- **No manual port patching UI** — you can auto-wire or clear, but not drag a cabinet
-  onto a specific port. `patchCabinetsTo` exists in the store and is unused.
 - **No CSV/JSON import** for bulk-loading a cabinet library.
 - **VMP `.nprj` writer** not started — format documented, blocked on one ambiguity.
-- **No redundancy modelling** — `ProcessorSpec.redundancy` is recorded but not used in
-  any calculation or check.
+- **Backup ports are a capacity plan, not a redundancy model.** `Chain.backup` is costed
+  and checked for room (port, trunk, device), and `ProcessorSpec.redundancy === 'none'`
+  raises a warning. Nothing knows which ports a given processor lets you pair, whether
+  backup is per port or per device, or what mode it needs. See the header of `wiring.ts`.
+- **Drawn circuits are one leg each.** No phase assignment or balance across legs, and no
+  limit on cabinets per power link cable (only Absen publish one).
 - **Mixed-pitch walls** produce an approximate pixel map, flagged but not solved.
 - **Power is steady state only.** No inrush, no volt drop along a chain (the arithmetic is
   on the website's cable-voltage-drop page), no power factor or neutral current. A mixed

@@ -313,3 +313,33 @@ check bit on. Fixed before merge, 2026-10-18:
 - The SQ200 record's old note, "36 Mpx at 36 bits and 60 Hz is precisely twelve trunks
   at 0.756", was left over from the 0.648 constant (at 0.756 it was 42 Mpx). With
   twelve-link trunks they carry 50.4 Mpx at 12-bit, and the 36 Mpx licence binds.
+
+## Drawing the wiring by hand, 2026-12-05
+
+Kjell Jacobs asked for it through the feedback form (stoatworks-triage#10): start a data
+run from a chosen port and draw it across the cabinets, mark primary and backup ports,
+and draw power onto the cabinets too. The README and the guide had both said "or patch
+ports by hand" since the first version, and nothing in the app did: `patchCabinetsTo`
+sat in the store with no caller. So the claim was false for four months and nobody,
+me included, had checked it against the app.
+
+What went in:
+
+- Two drawing tools on the canvas, `wire` and `power`. A stroke appends the cabinets it
+  crosses, in order, to the active run; a click on one already on the run takes it off.
+  `rectsAlongSegment` walks the pointer's path in steps of half the smallest cabinet
+  side, because pointer events arrive too far apart on a fast drag to trust hit-testing
+  the points alone. One stroke is one undo step, like every other drag.
+- `Chain.backup` names an output. That output is costed at the whole chain, is charged
+  to its trunk only when the primary is on a different one, and to its processor only
+  when it's a different processor. Auto-wire with "keep the runs already wired" also
+  keeps its hands off backup ports.
+- `Project.circuits`, drawn the same way, each costed at peak on the phase voltage
+  against breaker × derate. The per-model table stays, because it answers "how many
+  circuits do I need" before anything is drawn.
+- Both are optional fields on `pixel-peeker/1`, so old project files load unchanged.
+
+What it does not do, and the guide says so: it doesn't know which ports a processor
+will pair for backup or how the mode is set, and it has never been near a processor. A
+circuit is one leg with no phase assigned. I tested it by drawing on a 16 × 9 wall in a
+browser and reading the PDF it made.

@@ -192,3 +192,61 @@ describe('exports', () => {
     }
   });
 });
+
+describe('exports with a backup port and a drawn circuit', () => {
+  const project = makeProject();
+  project.chains[0] = { ...project.chains[0], backup: { processorId: 'p1', portId: 'eth12' } };
+  project.circuits = [
+    { id: 'k1', name: 'Circuit 1', cabinetIds: project.cabinets.slice(0, 10).map((c) => c.id) },
+  ];
+  const loads = computeLoads(project, lookup, procLookup);
+  const map = buildPixelMap(project, lookup, loads);
+  const stats = wallStats(project, lookup);
+
+  it('names the backup and the circuit on each cabinet row, on the end', () => {
+    const rows = buildCabinetScheduleCsv(map, project, loads).trim().split('\n');
+    expect(rows[0].endsWith('receiving_card,backup_port,power_circuit,order_on_circuit')).toBe(true);
+    expect(rows.filter((r) => r.includes('MX40 Pro 1 ETH 12'))).toHaveLength(
+      project.chains[0].cabinetIds.length,
+    );
+    expect(rows.filter((r) => r.includes(',Circuit 1,'))).toHaveLength(10);
+  });
+
+  it('puts both ends of the backup, and the circuit, in the interchange doc', () => {
+    const doc = buildInterchange(project, map, loads);
+    const ports = doc.processors[0].ports;
+    expect(ports.find((p) => p.label === 'ETH 1')?.backup).toBe('MX40 Pro 1 ETH 12');
+    expect(ports.find((p) => p.label === 'ETH 12')?.backupFor).toBe('MX40 Pro 1 ETH 1');
+    expect(doc.powerCircuits).toEqual([
+      { name: 'Circuit 1', cabinets: project.circuits![0].cabinetIds },
+    ]);
+  });
+
+  it('leaves the circuit list out of the interchange doc when none is drawn', () => {
+    const plain = makeProject();
+    const l = computeLoads(plain, lookup, procLookup);
+    expect('powerCircuits' in buildInterchange(plain, buildPixelMap(plain, lookup, l), l)).toBe(false);
+  });
+
+  it('says so in the brief', () => {
+    const brief = buildLctBrief(project, map, loads);
+    expect(brief).toContain('backup: MX40 Pro 1 ETH 12, from the last cabinet');
+    expect(brief).toContain('ETH 12   BACKUP for MX40 Pro 1 ETH 1');
+    expect(brief).toContain('Circuit 1: 10 cabinets');
+  });
+
+  it('adds the backup column and a drawn-circuits page to the PDF', async () => {
+    const { buildReport } = await import('./pdf');
+    const bytes = buildReport({ project, stats, map, loads, issues: [], cabinetSpec: lookup }).output(
+      'arraybuffer',
+    );
+    const text = new TextDecoder('latin1').decode(new Uint8Array(bytes));
+    expect(text).toContain('Drawn power circuits');
+    expect(text).toContain('for MX40 Pro 1 ETH 1');
+    const outDir = process.env.PP_WRITE_ARTEFACTS;
+    if (outDir) {
+      mkdirSync(outDir, { recursive: true });
+      writeFileSync(`${outDir}/report-drawn.pdf`, Buffer.from(bytes));
+    }
+  });
+});

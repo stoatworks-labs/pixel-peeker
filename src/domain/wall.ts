@@ -45,6 +45,43 @@ export function rectsOverlap(a: Rect, b: Rect): boolean {
   );
 }
 
+/** A rectangle that knows whose it is: what the drawing tools hit-test against. */
+export interface NamedRect extends Rect {
+  id: string;
+}
+
+/** The cabinet under a point, or undefined. Touching edges go to the first one found. */
+export function rectAtPoint(rects: readonly NamedRect[], xMm: number, yMm: number): string | undefined {
+  return rects.find(
+    (r) => xMm >= r.xMm && xMm <= r.xMm + r.widthMm && yMm >= r.yMm && yMm <= r.yMm + r.heightMm,
+  )?.id;
+}
+
+/**
+ * The cabinets a pointer crossed between two samples, in the order it crossed them.
+ *
+ * Pointer events arrive every few millimetres at best and a fast drag skips whole
+ * cabinets, so a run drawn across a wall would come out with gaps. Walking the segment
+ * in steps of half the smallest cabinet side cannot step over one.
+ */
+export function rectsAlongSegment(
+  rects: readonly NamedRect[],
+  from: { xMm: number; yMm: number },
+  to: { xMm: number; yMm: number },
+): string[] {
+  if (!rects.length) return [];
+  const smallest = Math.min(...rects.map((r) => Math.min(r.widthMm, r.heightMm)));
+  const length = Math.hypot(to.xMm - from.xMm, to.yMm - from.yMm);
+  const steps = Math.max(1, Math.ceil(length / Math.max(1, smallest / 2)));
+  const out: string[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const id = rectAtPoint(rects, from.xMm + (to.xMm - from.xMm) * t, from.yMm + (to.yMm - from.yMm) * t);
+    if (id && out[out.length - 1] !== id && !out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
 /** Millimetre bounding box of every placed cabinet. */
 export function wallBoundsMm(project: Project, lookup: SpecLookup): Rect | null {
   let minX = Infinity;

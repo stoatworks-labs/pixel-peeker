@@ -36,15 +36,18 @@ load. Each colour on the canvas is one port.*
   holding Shift locks a drag to 45°.
 - **Add processing.** NovaStar and Brompton controllers with their real port counts, input
   connectors and device capacity limits.
-- **Wire it up.** Auto-wire in serpentine or column order to a chosen fill limit, or patch ports
-  by hand. Every port shows its load, its headroom, and the highest frame rate it could sustain at
+- **Wire it up.** Auto-wire in serpentine or column order to a chosen fill limit, or pick a port
+  and draw the run across the wall yourself, cabinet by cabinet in cable order. Auto-wire can
+  leave your drawn runs alone and wire the rest. A run can name a **backup port** for its far
+  end, which is costed and checked for capacity. Every port shows its load, its headroom, and the highest frame rate it could sustain at
   that load. On a fibre trunk the cabinets are wired to the breakout box at the far end (a CVT8-5G,
   CVT10, Tessera XD or XD-T), one chain per output, and the trunk is checked as their total.
 - **Check it.** Overlapping cabinets, unpatched tiles, over-capacity ports, a device that runs out
   before its ports do, an input too small to carry the wall, panels that can't reach the refresh
   rate you want, chains that jump around the wall.
 - **Power it.** Pick a supply and breaker and get cabinets per circuit and circuits per cabinet
-  model, on peak power, with or without the 80% continuous-load derate.
+  model, on peak power, with or without the 80% continuous-load derate. Or draw the circuits
+  onto the cabinets and get each one's current against its breaker.
 - **Export.** PDF report, Resolume Advanced Output XML, cabinet schedule CSV, a
   screen-configuration brief for LCT/VMP, and a versioned JSON interchange file.
 - **Import a VMP project.** Read an existing NovaStar VMP `.nprj` as a new layout: cabinets,

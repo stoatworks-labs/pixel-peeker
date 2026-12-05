@@ -11,12 +11,26 @@
  *
  * All the placement geometry lives in `domain/snapping`; this file converts pointer
  * events into millimetres, decides which axes are in play, and draws the result.
+ *
+ * DRAWING A RUN. The wire and power tools share one gesture: press on a cabinet and drag
+ * across the wall, and every cabinet the pointer crosses joins the active run (a port's
+ * chain, or a power circuit) in the order crossed. Like a drag-move it commits once, on
+ * release, so a stroke is one undo step. A click on a cabinet already on the run takes
+ * it off. Which cabinets a stroke crossed is `rectsAlongSegment` in `domain/wall`.
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../state/store';
-import { chainColour } from '../domain/wiring';
-import { cabinetRect, snap, wallBoundsMm, type Rect } from '../domain/wall';
+import { chainColour, outputName } from '../domain/wiring';
+import {
+  cabinetRect,
+  rectAtPoint,
+  rectsAlongSegment,
+  snap,
+  wallBoundsMm,
+  type NamedRect,
+  type Rect,
+} from '../domain/wall';
 import {
   constrainTo45,
   nextFreeSlot,
@@ -61,6 +75,17 @@ interface Drag {
   moved: boolean;
 }
 
+/** One coloured run on the wall: a port's chain, or a power circuit. */
+interface Run {
+  id: string;
+  colour: string;
+  cabinetIds: string[];
+  /** The one the drawing tool is adding to. */
+  active: boolean;
+  /** Data only: the far end returns to a backup port. */
+  backup: boolean;
+}
+
 export function WallCanvas() {
   const project = useStore((s) => s.project);
   const cabinetSpec = useStore((s) => s.cabinetSpec);
@@ -72,12 +97,25 @@ export function WallCanvas() {
   const moveCabinets = useStore((s) => s.moveCabinets);
   const undo = useStore((s) => s.undo);
   const redo = useStore((s) => s.redo);
+  const tool = useStore((s) => s.tool);
+  const setTool = useStore((s) => s.setTool);
+  const layer = useStore((s) => s.layer);
+  const setLayer = useStore((s) => s.setLayer);
+  const activePort = useStore((s) => s.activePort);
+  const activeCircuitId = useStore((s) => s.activeCircuitId);
+  const loads = useStore((s) => s.derived.loads);
+  const circuitLoads = useStore((s) => s.derived.circuits);
+  const patchCabinetsTo = useStore((s) => s.patchCabinetsTo);
+  const unpatchCabinets = useStore((s) => s.unpatchCabinets);
+  const addToCircuit = useStore((s) => s.addToCircuit);
+  const unpowerCabinets = useStore((s) => s.unpowerCabinets);
 
   const svgRef = useRef<SVGSVGElement>(null);
   const [view, setView] = useState<View>({ xMm: -500, yMm: -500, wMm: 10000 });
-  const [tool, setTool] = useState<'select' | 'place'>('select');
-  const [showOrder, setShowOrder] = useState(true);
   const [snapping, setSnapping] = useState(true);
+  /** Cabinets the stroke in progress has crossed, mirrored out of `strokeRef` to draw them. */
+  const [strokeIds, setStrokeIds] = useState<string[]>([]);
+  const strokeRef = useRef<{ ids: string[]; last: { xMm: number; yMm: number } } | null>(null);
   const [marquee, setMarquee] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   /** Live drag offset, mirrored out of `dragRef` purely so the wall re-renders. */
   const [dragOffset, setDragOffset] = useState<{ ids: Set<string>; dxMm: number; dyMm: number } | null>(null);
@@ -93,15 +131,60 @@ export function WallCanvas() {
   const mmPerPx = view.wMm / Math.max(1, widthPx);
   const toleranceMm = mmPerPx * SNAP_TOLERANCE_PX;
 
-  const chainOf = useMemo(() => {
-    const m = new Map<string, { colour: string; index: number }>();
-    project.chains.forEach((chain, i) => {
-      chain.cabinetIds.forEach((id, j) =>
-        m.set(id, { colour: chain.colour ?? chainColour(i), index: j + 1 }),
+  const drawing = tool === 'wire' || tool === 'power';
+
+  /** The runs the wall is coloured by: data chains or power circuits, per the layer. */
+  const runs = useMemo<Run[]>(() => {
+    if (layer === 'data') {
+      return project.chains.map((chain, i) => ({
+        id: chain.id,
+        colour: chain.colour ?? chainColour(i),
+        cabinetIds: chain.cabinetIds,
+        active:
+          !!activePort &&
+          chain.processorId === activePort.processorId &&
+          chain.portId === activePort.portId,
+        backup: !!chain.backup,
+      }));
+    }
+    if (layer === 'power') {
+      return (project.circuits ?? []).map((circuit, i) => ({
+        id: circuit.id,
+        colour: chainColour(i),
+        cabinetIds: circuit.cabinetIds,
+        active: circuit.id === activeCircuitId,
+        backup: false,
+      }));
+    }
+    return [];
+  }, [layer, project.chains, project.circuits, activePort, activeCircuitId]);
+
+  const runOf = useMemo(() => {
+    const m = new Map<string, { colour: string; index: number; active: boolean }>();
+    for (const run of runs) {
+      run.cabinetIds.forEach((id, j) =>
+        m.set(id, { colour: run.colour, index: j + 1, active: run.active }),
       );
-    });
+    }
     return m;
-  }, [project.chains]);
+  }, [runs]);
+
+  /** What the drawing tool is adding to, in words, for the hint line. */
+  const drawingOnto = useMemo(() => {
+    if (tool === 'wire' && activePort) {
+      const port = loads
+        .find((l) => l.processor.id === activePort.processorId)
+        ?.ports.find((p) => p.port.id === activePort.portId);
+      if (!port) return null;
+      return `${outputName(loads, activePort.processorId, activePort.portId)} (${Math.round(port.utilisation * 100)}% full)`;
+    }
+    if (tool === 'power' && activeCircuitId) {
+      const load = circuitLoads.find((c) => c.circuit.id === activeCircuitId);
+      if (!load) return null;
+      return `${load.circuit.name} (${load.amps.toFixed(1)} of ${load.usableAmps.toFixed(1)} A)`;
+    }
+    return null;
+  }, [tool, activePort, activeCircuitId, loads, circuitLoads]);
 
   const placed = useMemo(
     () =>
@@ -112,6 +195,30 @@ export function WallCanvas() {
   );
 
   const activeSpec = activeSpecId ? cabinetSpec(activeSpecId) : undefined;
+
+  const hitRects = useMemo<NamedRect[]>(
+    () => placed.map((p) => ({ id: p.inst.id, ...cabinetRect(p.inst, p.spec) })),
+    [placed],
+  );
+
+  /** Commit a finished stroke to the active run. One commit, so one undo step. */
+  function finishStroke(ids: string[]) {
+    if (!ids.length) return;
+    const onRun = new Set(runs.find((r) => r.active)?.cabinetIds ?? []);
+    // A click on a cabinet that is already on this run takes it off again.
+    if (ids.length === 1 && onRun.has(ids[0])) {
+      if (tool === 'wire') unpatchCabinets(ids);
+      else unpowerCabinets(ids);
+      return;
+    }
+    const adding = ids.filter((id) => !onRun.has(id));
+    if (!adding.length) return;
+    if (tool === 'wire' && activePort) {
+      patchCabinetsTo(activePort.processorId, activePort.portId, adding);
+    } else if (tool === 'power' && activeCircuitId) {
+      addToCircuit(activeCircuitId, adding);
+    }
+  }
 
   /**
    * Resolve a candidate position against the wall.
@@ -193,7 +300,8 @@ export function WallCanvas() {
         e.preventDefault();
         e.shiftKey ? redo() : undo();
       } else if (e.key === 'Escape') {
-        select([]);
+        if (drawing) setTool('select');
+        else select([]);
       } else if (e.key === 'f') {
         zoomToFit();
       } else if (e.key === 's') {
@@ -302,6 +410,15 @@ export function WallCanvas() {
     }
     if (e.button !== 0) return;
     const p = toMm(e);
+    if (drawing) {
+      // Nothing to draw onto (its processor or circuit has gone): a press does nothing.
+      if (!drawingOnto) return;
+      const first = rectAtPoint(hitRects, p.xMm, p.yMm);
+      strokeRef.current = { ids: first ? [first] : [], last: p };
+      setStrokeIds(strokeRef.current.ids);
+      e.currentTarget.setPointerCapture(e.pointerId);
+      return;
+    }
     if (tool === 'place' && activeSpec) {
       const at = placementAt(p, activeSpec);
       const id = addCabinetAt(activeSpec.id, at.xMm, at.yMm, false);
@@ -319,6 +436,20 @@ export function WallCanvas() {
       const dx = ((e.clientX - panRef.current.x) / rect.width) * view.wMm;
       const dy = ((e.clientY - panRef.current.y) / rect.height) * viewH;
       setView((v) => ({ ...v, xMm: panRef.current!.vx - dx, yMm: panRef.current!.vy - dy }));
+      return;
+    }
+
+    const stroke = strokeRef.current;
+    if (stroke) {
+      const p = toMm(e);
+      const crossed = rectsAlongSegment(hitRects, stroke.last, p).filter(
+        (id) => !stroke.ids.includes(id),
+      );
+      stroke.last = p;
+      if (crossed.length) {
+        stroke.ids = [...stroke.ids, ...crossed];
+        setStrokeIds(stroke.ids);
+      }
       return;
     }
 
@@ -377,6 +508,14 @@ export function WallCanvas() {
   function onPointerUp(e: React.PointerEvent) {
     panRef.current = null;
 
+    const stroke = strokeRef.current;
+    if (stroke) {
+      strokeRef.current = null;
+      setStrokeIds([]);
+      finishStroke(stroke.ids);
+      return;
+    }
+
     const drag = dragRef.current;
     if (drag) {
       dragRef.current = null;
@@ -413,6 +552,18 @@ export function WallCanvas() {
   }
 
   const selectedSet = useMemo(() => new Set(selected), [selected]);
+  const strokeSet = useMemo(() => new Set(strokeIds), [strokeIds]);
+  const centreOf = useMemo(() => {
+    const m = new Map<string, { x: number; y: number; size: number }>();
+    for (const { inst, spec } of placed) {
+      m.set(inst.id, {
+        x: inst.xMm + spec.widthMm / 2,
+        y: inst.yMm + spec.heightMm / 2,
+        size: Math.min(spec.widthMm, spec.heightMm),
+      });
+    }
+    return m;
+  }, [placed]);
   const guidePadMm = view.wMm / 60;
 
   return (
@@ -430,7 +581,7 @@ export function WallCanvas() {
           setGhost(null);
           if (!dragRef.current) setGuides([]);
         }}
-        style={{ cursor: tool === 'place' ? 'crosshair' : 'default', display: 'block' }}
+        style={{ cursor: tool === 'select' ? 'default' : 'crosshair', display: 'block' }}
       >
         {/* design envelope */}
         <rect
@@ -445,8 +596,11 @@ export function WallCanvas() {
         />
 
         {placed.map(({ inst, spec }) => {
-          const chain = chainOf.get(inst.id);
+          const chain = runOf.get(inst.id);
           const isSel = selectedSet.has(inst.id);
+          const inStroke = strokeSet.has(inst.id);
+          // While a run is being drawn the others step back, so the one in hand reads.
+          const dimmed = drawing && chain && !chain.active;
           const moving = dragOffset?.ids.has(inst.id) ? dragOffset : null;
           const xMm = inst.xMm + (moving?.dxMm ?? 0);
           const yMm = inst.yMm + (moving?.dyMm ?? 0);
@@ -454,11 +608,12 @@ export function WallCanvas() {
             <g
               key={inst.id}
               onPointerDown={(e) => {
-                if (tool === 'place') return;
+                // Placing and drawing are the wall's business, not the cabinet's.
+                if (tool !== 'select') return;
                 e.stopPropagation();
                 beginDrag(inst.id, e);
               }}
-              style={{ cursor: tool === 'place' ? 'crosshair' : 'move' }}
+              style={{ cursor: tool === 'select' ? 'move' : 'crosshair' }}
             >
               <rect
                 x={xMm}
@@ -466,11 +621,12 @@ export function WallCanvas() {
                 width={spec.widthMm}
                 height={spec.heightMm}
                 fill={chain ? chain.colour : '#39414c'}
-                fillOpacity={chain ? 0.85 : 0.6}
-                stroke={isSel ? '#ffffff' : '#0e1116'}
-                strokeWidth={isSel ? view.wMm / 400 : view.wMm / 1400}
+                fillOpacity={chain ? (dimmed ? 0.35 : 0.85) : 0.6}
+                stroke={isSel || inStroke ? '#ffffff' : '#0e1116'}
+                strokeWidth={isSel || inStroke ? view.wMm / 400 : view.wMm / 1400}
+                strokeDasharray={inStroke ? `${view.wMm / 200} ${view.wMm / 300}` : undefined}
               />
-              {showOrder && chain && spec.widthMm / view.wMm > 0.022 && (
+              {chain && spec.widthMm / view.wMm > 0.022 && (
                 <text
                   x={xMm + spec.widthMm / 2}
                   y={yMm + spec.heightMm / 2}
@@ -488,28 +644,60 @@ export function WallCanvas() {
           );
         })}
 
-        {/* chain routes */}
-        {showOrder &&
-          project.chains.map((chain, i) => {
-            const pts = chain.cabinetIds
-              .map((id) => placed.find((p) => p.inst.id === id))
-              .filter(Boolean)
-              .map((p) => `${p!.inst.xMm + p!.spec.widthMm / 2},${p!.inst.yMm + p!.spec.heightMm / 2}`);
-            if (pts.length < 2) return null;
-            return (
-              <polyline
-                key={chain.id}
-                points={pts.join(' ')}
-                fill="none"
-                stroke={chain.colour ?? chainColour(i)}
-                strokeWidth={view.wMm / 500}
-                strokeOpacity={0.9}
-                strokeLinejoin="round"
-                strokeLinecap="round"
-                pointerEvents="none"
-              />
-            );
-          })}
+        {/* the runs: a line through each in cable order, a dot where it starts, and a
+            ring where a data chain's far end goes back to its backup port */}
+        {runs.map((run) => {
+          const pts = run.cabinetIds
+            .map((id) => centreOf.get(id))
+            .filter((c): c is NonNullable<typeof c> => !!c);
+          if (!pts.length) return null;
+          const first = pts[0];
+          const last = pts[pts.length - 1];
+          const faded = drawing && !run.active;
+          return (
+            <g key={run.id} pointerEvents="none" opacity={faded ? 0.35 : 1}>
+              {pts.length > 1 && (
+                <polyline
+                  points={pts.map((c) => `${c.x},${c.y}`).join(' ')}
+                  fill="none"
+                  stroke="#0e1116"
+                  strokeWidth={view.wMm / 320}
+                  strokeOpacity={0.55}
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                />
+              )}
+              <circle cx={first.x} cy={first.y - first.size * 0.32} r={first.size * 0.09} fill="#0e1116" />
+              {run.backup && (
+                <circle
+                  cx={last.x}
+                  cy={last.y + last.size * 0.32}
+                  r={last.size * 0.09}
+                  fill="none"
+                  stroke="#0e1116"
+                  strokeWidth={last.size * 0.04}
+                />
+              )}
+            </g>
+          );
+        })}
+
+        {/* the stroke in progress */}
+        {strokeIds.length > 1 && (
+          <polyline
+            points={strokeIds
+              .map((id) => centreOf.get(id))
+              .filter((c): c is NonNullable<typeof c> => !!c)
+              .map((c) => `${c.x},${c.y}`)
+              .join(' ')}
+            fill="none"
+            stroke="#ffffff"
+            strokeWidth={view.wMm / 400}
+            strokeLinejoin="round"
+            strokeLinecap="round"
+            pointerEvents="none"
+          />
+        )}
 
         {/* where a click would drop the next cabinet */}
         {ghost && (
@@ -556,9 +744,13 @@ export function WallCanvas() {
       </svg>
 
       <div className="hint">
-        {tool === 'place'
-          ? 'Click to place · Arrows extend the wall from the selected cabinet'
-          : 'Drag to move · Shift constrains to 45° · Arrows nudge · Alt-drag to pan'}
+        {drawing
+          ? drawingOnto
+            ? `Drawing ${drawingOnto} · Drag across cabinets in cable order · Click one on this run to take it off · Esc when done`
+            : 'Nothing to draw onto · Esc to go back'
+          : tool === 'place'
+            ? 'Click to place · Arrows extend the wall from the selected cabinet'
+            : 'Drag to move · Shift constrains to 45° · Arrows nudge · Alt-drag to pan'}
         {selected.length > 0 && ` · ${selected.length} selected`}
       </div>
 
@@ -585,10 +777,18 @@ export function WallCanvas() {
           Snap
         </button>
         <button
-          className={showOrder ? 'primary' : ''}
-          onClick={() => setShowOrder((v) => !v)}
+          className={layer === 'data' ? 'primary' : ''}
+          onClick={() => setLayer(layer === 'data' ? 'none' : 'data')}
+          title="Colour the wall by output port, numbered in sending order"
         >
-          Wiring
+          Data
+        </button>
+        <button
+          className={layer === 'power' ? 'primary' : ''}
+          onClick={() => setLayer(layer === 'power' ? 'none' : 'power')}
+          title="Colour the wall by power circuit, numbered in link order"
+        >
+          Power
         </button>
         <button
           className="danger"
