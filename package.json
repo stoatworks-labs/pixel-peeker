@@ -19,18 +19,18 @@
     "jspdf-autotable": "^5.0.9",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "zustand": "^5.1.0"
+    "zustand": "^5.1.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
-    "oxlint": "^1.97.0",
+    "oxlint": "^1.99.0",
     "typescript": "~7.0.2",
     "vite": "^8.4.2",
     "vitest": "^5.1.2",
-    "wrangler": "^4.173.1"
+    "wrangler": "^4.177.0"
   },
   "description": "Design LED video walls: cabinet layout, processor patching, and port capacity calculated against published manufacturer figures.",
   "license": "MIT",
